@@ -1,53 +1,82 @@
-<script src="https://aframe.io/releases/1.7.0/aframe.min.js"></script>
 <script>
-AFRAME.registerComponent('gorilla', {
-  init() {
-    this.v = new THREE.Vector3();
-    this.hands = [...this.el.querySelectorAll('.hand')];
-    this.last = this.hands.map(() => new THREE.Vector3());
-  },
-  tick(t, ms) {
-    if (!this.el.sceneEl.is('vr-mode')) return;
-    const dt = Math.min(ms / 1000, 0.05);
-    const rig = this.el.object3D.position;
-    const move = new THREE.Vector3();
-    let count = 0, sink = 0;
-    this.hands.forEach((hand, i) => {
-      const p = hand.object3D.position;
-      const depth = 0.1 - (rig.y + p.y);
-      if (depth > 0) {
-        move.add(p).sub(this.last[i]);
-        sink = Math.max(sink, depth);
-        count++;
-      }
-      this.last[i].copy(p);
-    });
-    if (count) {
-      move.divideScalar(count);
-      rig.sub(move);
-      rig.y += sink;
-      this.v.copy(move).divideScalar(-dt).clampLength(0, 6);
-    } else {
-      this.v.y -= 9.8 * dt;
-      rig.addScaledVector(this.v, dt);
+let mic = null, muted = false, out = {}, known = {}, voicePeer = null;
+const audios = [];
+
+// public servers: 8 players max, then try the next one
+wire = function (c, hosting) {
+  const p = peer;
+  c.on('open', () => {
+    if (hosting && links.length >= 7) { c.send({ full: true }); return; }
+    const send = c.send.bind(c);
+    c.send = d => send({ pid: peer.id, ...d });
+    links.push(c);
+    status = 'Connected';
+  });
+  c.on('data', m => {
+    if (m.full) {
+      set.room = set.room % 5 + 1;
+      setTimeout(join, 500);
+      return;
     }
-    if (rig.y < 0) { rig.y = 0; this.v.set(0, 0, 0); }
+    if (m.pid) known[m.pid] = Date.now();
+    show(m);
+    if (hosting) links.forEach(o => { if (o !== c && o.open) o.send(m); });
+  });
+  c.on('close', () => {
+    links = links.filter(o => o !== c);
+    if (!hosting && peer === p) setTimeout(join, 1000 + Math.random() * 2000);
+  });
+};
+
+async function toggleMic() {
+  try {
+    if (!mic) mic = await navigator.mediaDevices.getUserMedia({ audio: true });
+    else mic.getAudioTracks().forEach(t => t.enabled = !t.enabled);
+    micButton.textContent = mic.getAudioTracks()[0].enabled ? 'MIC: ON' : 'MIC: OFF';
+  } catch (e) { micButton.textContent = 'MIC BLOCKED'; }
+}
+function toggleHear() {
+  muted = !muted;
+  audios.forEach(a => a.muted = muted);
+}
+
+setInterval(() => {
+  if (!peer) return;
+  if (voicePeer !== peer) {
+    voicePeer = peer;
+    out = {}; known = {};
+    peer.on('call', call => {
+      call.answer();
+      const a = new Audio();
+      a.muted = muted;
+      audios.push(a);
+      call.on('stream', s => { a.srcObject = s; a.play().catch(() => {}); });
+      call.on('close', () => a.srcObject = null);
+    });
   }
-});
+  for (const id in known) {
+    if (Date.now() - known[id] > 5000) {
+      if (out[id]) out[id].close();
+      delete out[id]; delete known[id];
+    } else if (mic && !out[id] && peer.open) {
+      out[id] = peer.call(id, mic);
+    }
+  }
+}, 1000);
+
+const oldComputer = buildComputer;
+buildComputer = function () {
+  oldComputer();
+  [['MIC', -0.23, toggleMic], ['MUTE ALL', 0.23, toggleHear]].forEach(([name, x, run]) => {
+    const el = make('a-box', { position: `${x} 0.8 -1.6`, width: 0.4, height: 0.16, depth: 0.08, color: '#80deea' });
+    make('a-text', { value: name, position: '0 0 0.05', align: 'center', color: '#000000', width: 1.6 }, el);
+    buttons.push({ x, y: 0.8, z: -1.6, run });
+  });
+};
+
+const micButton = document.createElement('button');
+micButton.textContent = 'MIC: OFF';
+micButton.style.cssText = 'position:fixed;top:120px;left:20px;z-index:9999;font-size:40px;padding:20px';
+micButton.onclick = toggleMic;
+document.body.appendChild(micButton);
 </script>
-<a-scene>
-  <a-entity gorilla>
-    <a-camera position="0 1.6 0"></a-camera>
-    <a-sphere class="hand" radius="0.1" color="brown" position="-0.3 1 -0.3"
-      meta-touch-controls="hand: left; model: false"></a-sphere>
-    <a-sphere class="hand" radius="0.1" color="brown" position="0.3 1 -0.3"
-      meta-touch-controls="hand: right; model: false"></a-sphere>
-  </a-entity>
-  <a-box position="0 0.5 -4" color="red"></a-box>
-  <a-plane rotation="-90 0 0" width="100" height="100" color="green"></a-plane>
-  <a-sky color="skyblue"></a-sky>
-</a-scene>
-<button onclick="document.querySelector('a-scene').enterVR()"
-  style="position:fixed; top:20px; left:20px; z-index:9999; font-size:40px; padding:20px">
-  PLAY IN VR
-</button>
