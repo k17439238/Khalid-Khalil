@@ -1,9 +1,49 @@
- <script src="https://aframe.io/releases/1.7.0/aframe.min.js"></script>
+<script src="https://aframe.io/releases/1.7.0/aframe.min.js"></script>
+<script>
+AFRAME.registerComponent('gorilla', {
+  init() {
+    this.v = new THREE.Vector3();
+    this.hands = [...this.el.querySelectorAll('.hand')];
+    this.last = this.hands.map(() => new THREE.Vector3());
+  },
+  tick(t, ms) {
+    if (!this.el.sceneEl.is('vr-mode')) return;
+    const dt = Math.min(ms / 1000, 0.05);
+    const rig = this.el.object3D.position;
+    const move = new THREE.Vector3();
+    let count = 0, sink = 0;
+    this.hands.forEach((hand, i) => {
+      const p = hand.object3D.position;
+      const depth = 0.1 - (rig.y + p.y);
+      if (depth > 0) {
+        move.add(p).sub(this.last[i]);
+        sink = Math.max(sink, depth);
+        count++;
+      }
+      this.last[i].copy(p);
+    });
+    if (count) {
+      move.divideScalar(count);
+      rig.sub(move);
+      rig.y += sink;
+      this.v.copy(move).divideScalar(-dt).clampLength(0, 6);
+    } else {
+      this.v.y -= 9.8 * dt;
+      rig.addScaledVector(this.v, dt);
+    }
+    if (rig.y < 0) { rig.y = 0; this.v.set(0, 0, 0); }
+  }
+});
+</script>
 <a-scene>
-  <a-box position="0 1.5 -3" color="red"
-    animation="property: rotation; to: 0 360 0; loop: true; dur: 3000">
-  </a-box>
-  <a-plane rotation="-90 0 0" width="10" height="10" color="green"></a-plane>
+  <a-entity gorilla>
+    <a-camera position="0 1.6 0"></a-camera>
+    <a-sphere class="hand" radius="0.1" color="brown" position="-0.3 1 -0.3"
+      meta-touch-controls="hand: left; model: false"></a-sphere>
+    <a-sphere class="hand" radius="0.1" color="brown" position="0.3 1 -0.3"
+      meta-touch-controls="hand: right; model: false"></a-sphere>
+  </a-entity>
+  <a-box position="0 0.5 -4" color="red"></a-box>
+  <a-plane rotation="-90 0 0" width="100" height="100" color="green"></a-plane>
   <a-sky color="skyblue"></a-sky>
-  <a-camera><a-cursor></a-cursor></a-camera>
 </a-scene>
