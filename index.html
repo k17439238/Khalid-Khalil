@@ -769,4 +769,23 @@ setTimeout(() => {
 }, 2500);
 </script>
 </body>
+  <script>
+(() => {
+  const css = document.createElement('style');
+  css.textContent = `
+  #bar{position:fixed;top:8px;left:8px;right:8px;z-index:9999;display:flex;gap:8px;align-items:flex-start;pointer-events:none}
+  #bar button{position:static !important;pointer-events:auto;font-size:clamp(13px,4vmin,34px) !important;padding:clamp(5px,1.6vmin,16px) clamp(8px,2.4vmin,24px) !important;border-radius:12px;border:0}
+  #bar #mbtn{margin-left:auto}
+  div[style*="border-radius:50%"]{width:clamp(90px,28vmin,200px) !important;height:clamp(90px,28vmin,200px) !important;left:4vmin !important;bottom:4vmin !important}
+  button[style*="border-radius:50%"]{width:clamp(64px,20vmin,140px) !important;height:clamp(64px,20vmin,140px) !important;right:4vmin !important;bottom:5vmin !important;font-size:clamp(12px,3.6vmin,30px) !important}
+  #mmenu{padding:clamp(8px,2vmin,16px) !important}
+  #mmenu button{font-size:clamp(13px,3.2vmin,26px) !important;padding:clamp(7px,1.8vmin,16px) clamp(8px,2vmin,20px) !important;min-width:28% !important}
+  #minfo{font-size:clamp(12px,2.9vmin,24px) !important}`;
+  document.head.appendChild(css);
+  const bar = document.createElement('div'); bar.id = 'bar';
+  document.body.appendChild(bar);
+  document.querySelectorAll('button[onclick*="enterVR"], button[onclick*="toggleMic"]').forEach(b => bar.appendChild(b));
+  const m = document.getElementById('mbtn'); if (m) bar.appendChild(m);
+})();
+</script>
 </html>
