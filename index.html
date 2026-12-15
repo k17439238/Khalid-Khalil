@@ -1,403 +1,1881 @@
+
+
 <!DOCTYPE html>
+
 <html>
+
 <head>
+
 <meta charset="utf-8">
+
 <meta name="viewport" content="width=device-width, initial-scale=1">
+
 <title>Jelly Jungle</title>
+
 <script>
+
 window.onerror = (msg, src, line) => {
+
   const d = document.createElement('div');
+
   d.textContent = 'ERROR line ' + line + ': ' + msg;
-  d.style.cssText = 'position:fixed;bottom:0;left:0;z-index:99999;background:red;color:white;font-size:30px';
+
+  d.style.cssText = 'position:fixed;bottom:0;left:0;z-index:99999;background:red;color:white;font-size:20px';
+
   document.documentElement.appendChild(d);
+
 };
+
 </script>
+
 <script src="https://aframe.io/releases/1.7.0/aframe.min.js"></script>
+
 <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+
 </head>
+
 <body>
+
 <script>
-const cfg = { speed: 6, jump: 1.2, floor: 0.6, server: 1, gravity: 2.5, mode: 'FREE' };
-const colors = ['#5ee0ff', '#c77dff', '#ff7ac8', '#7dffb0', '#ffd45e', '#ffffff'];
+
+// =================================================
+
+// JELLY JUNGLE CONFIGURATION
+
+// =================================================
+
+// CHANGE YOUR ADMIN LOGIN HERE
+
+const ADMIN_CONFIG = {
+
+  username: "Khalid",
+
+  password: "CHANGE-ME-123"
+
+};
+
+// WARNING: This password is visible in the HTML source.
+
+// It is a basic local lock, NOT secure multiplayer authentication.
+
+let isAdmin = false;
+
+const cfg = {
+
+  speed: 6,
+
+  jump: 1.2,
+
+  floor: 0.6,
+
+  server: 1,
+
+  gravity: 2.5,
+
+  mode: 'FREE'
+
+};
+
+const colors = [
+
+  '#5ee0ff', '#c77dff', '#ff7ac8',
+
+  '#7dffb0', '#ffd45e', '#ffffff'
+
+];
+
 const solids = [], buttons = [], audios = [];
-let panel, ground, peer, mic, pressed = 0, muted = false, state = 'Connecting...';
+
+let panel, ground, peer, mic;
+
+let pressed = 0, muted = false;
+
+let state = 'Connecting...';
+
 let links = [], others = {}, calls = {};
+
 const me = { it: false, free: 0 };
+
 const UP = new THREE.Vector3(0, 1, 0);
 
-// ---- account: saved on this device. Swap this object later to use an online database ----
+// =================================================
+
+// ACCOUNT
+
+// =================================================
+
 const store = {
-  load() { try { return JSON.parse(localStorage.getItem('jelly-account')); } catch (e) { return null; } },
-  save(a) { try { localStorage.setItem('jelly-account', JSON.stringify(a)); } catch (e) {} }
+
+  load() {
+
+    try {
+
+      return JSON.parse(localStorage.getItem('jelly-account'));
+
+    } catch(e) {
+
+      return null;
+
+    }
+
+  },
+
+  save(a) {
+
+    try {
+
+      localStorage.setItem('jelly-account', JSON.stringify(a));
+
+    } catch(e) {}
+
+  }
+
 };
+
 const newAccount = () => ({
+
   name: 'Jelly' + Math.floor(Math.random() * 9000 + 1000),
+
   code: Math.random().toString(36).slice(2, 8).toUpperCase(),
-  coins: 0, color: 0
+
+  coins: 0,
+
+  color: 0
+
 });
+
 let acct = store.load() || newAccount();
+
 store.save(acct);
 
+// =================================================
+
+// HELPERS
+
+// =================================================
+
 function make(tag, attrs, parent) {
+
   const e = document.createElement(tag);
-  for (const k in attrs) e.setAttribute(k, attrs[k]);
+
+  for (const k in attrs) {
+
+    e.setAttribute(k, attrs[k]);
+
+  }
+
   (parent || document.querySelector('a-scene')).appendChild(e);
+
   return e;
+
 }
+
 function block(x, y, z, w, h, d, color) {
-  const el = make('a-box', { position: `${x} ${y} ${z}`, width: w, height: h, depth: d, color });
-  const s = { el, min: [x-w/2, y-h/2, z-d/2], max: [x+w/2, y+h/2, z+d/2] };
-  solids.push(s);
-  return s;
-}
-function touch(p, r) {
-  const a = [p.x, p.y, p.z];
-  for (const s of solids) {
-    if (a.some((v, i) => v < s.min[i]-r || v > s.max[i]+r)) continue;
-    let best;
-    for (let i = 0; i < 3; i++)
-      for (const [face, sign] of [[s.min[i]-r, -1], [s.max[i]+r, 1]]) {
-        const d = Math.abs(a[i] - face);
-        if (!best || d < best.d) best = { d, i, face, sign, s };
-      }
-    return best;
-  }
-}
-function setFloor() {
-  ground.min[1] = cfg.floor - 6;
-  ground.max[1] = cfg.floor;
-  ground.el.object3D.position.y = cfg.floor - 3;
-}
-function setMode(m) {
-  cfg.mode = m;
-  ground.el.setAttribute('color', m === 'LAVA' ? '#ff4500' : '#3f8f3a');
-  me.it = false;
-}
-function buildMap() {
-  ground = block(0, -2.4, 0, 60, 6, 60, '#3f8f3a');
-  [[0,-30,60,1],[0,30,60,1],[-30,0,1,60],[30,0,1,60]].forEach(
-    ([x,z,w,d]) => block(x, 4, z, w, 8, d, '#6b6f76'));
-  for (let i = 0; i < 22; i++) {
-    const a = i*2.4, r = 8 + (i*7) % 19, h = 4 + i % 4;
-    const x = Math.cos(a)*r, z = Math.sin(a)*r;
-    block(x, h/2, z, 0.8, h, 0.8, '#6e4a2a');
-    block(x, h+0.4, z, 3, 0.8, 3, '#2e7d32');
-  }
-  for (let i = 0; i < 6; i++)
-    block(-6, 0.5+i*0.25, -6-i*1.3, 2, 0.5+i*0.5, 1.2, '#a1887f');
-  block(-6, 3.4, -16, 6, 0.4, 5, '#c69c6d');
-  block(8, 2, -8, 4, 4, 0.6, '#ff8a65');
-  block(12, 1, 6, 4, 2, 4, '#90a4ae');
-}
-function respawn() {
-  const rig = document.querySelector('[gorilla]').object3D.position;
-  rig.set(-6, 3.0, -16);
-  document.querySelector('[gorilla]').components.gorilla.reset();
-  state = 'Respawned';
-}
 
-// ---- real hands: palm, four fingers, thumb ----
-function makeHand(parent) {
-  const h = make('a-entity', {}, parent);
-  const skin = (w, hh, d, pos, rot) =>
-    make('a-box', { class: 'skin', width: w, height: hh, depth: d, color: colors[0], position: pos, rotation: rot || '0 0 0' }, h);
-  skin(0.08, 0.03, 0.09, '0 0 0');
-  [-0.03, -0.01, 0.01, 0.03].forEach(x => skin(0.016, 0.016, 0.07, `${x} 0 -0.075`));
-  skin(0.018, 0.016, 0.055, '0.05 0 -0.02', '0 40 0');
-  return h;
-}
-function paint(root, color) {
-  root.querySelectorAll('.skin').forEach(e => e.setAttribute('color', color));
-}
-function limb(e, a, b) {
-  const A = new THREE.Vector3().fromArray(a), B = new THREE.Vector3().fromArray(b);
-  const d = B.clone().sub(A), len = d.length() || 0.01;
-  e.object3D.position.copy(A).addScaledVector(d, 0.5);
-  e.object3D.quaternion.setFromUnitVectors(UP, d.normalize());
-  e.object3D.scale.set(1, len, 1);
-}
+  const el = make('a-box', {
 
-// ---- jellyfish player: glowing dome, chest, arms, hands, trailing tentacles ----
-function jelly() {
-  const root = make('a-entity', {});
-  const head = make('a-entity', {}, root);
-  make('a-sphere', { class: 'skin', radius: 0.22, opacity: 0.65, transparent: true, color: colors[0] }, head);
-  make('a-sphere', { position: '-0.08 0.02 -0.19', radius: 0.03, color: '#000000' }, head);
-  make('a-sphere', { position: '0.08 0.02 -0.19', radius: 0.03, color: '#000000' }, head);
-  const chest = make('a-sphere', { class: 'skin', radius: 0.2, scale: '1 1.2 0.8', opacity: 0.8, transparent: true, color: colors[0] }, root);
-  const armL = make('a-cylinder', { class: 'skin', radius: 0.035, height: 1, color: colors[0] }, root);
-  const armR = make('a-cylinder', { class: 'skin', radius: 0.035, height: 1, color: colors[0] }, root);
-  const handL = makeHand(root), handR = makeHand(root);
-  const tents = [];
-  for (let i = 0; i < 6; i++)
-    tents.push(make('a-cylinder', { class: 'skin', radius: 0.02, height: 0.7, opacity: 0.7, transparent: true, color: colors[0] }, root));
-  return { root, head, chest, armL, armR, handL, handR, tents, key: '', seen: 0 };
-}
-function drop(id) {
-  if (others[id]) others[id].root.remove();
-  if (calls[id]) calls[id].close();
-  delete others[id];
-  delete calls[id];
-}
-function show(m) {
-  if (!peer || m.id === peer.id || !m.h) return;
-  const o = others[m.id] || (others[m.id] = jelly());
-  o.seen = Date.now();
-  if (!o.armR.object3D) return;
-  const [x, y, z] = m.h, yaw = m.yaw, cy = y - 0.4;
-  const c = Math.cos(yaw) * 0.25, s = Math.sin(yaw) * 0.25;
-  o.head.object3D.position.set(x, y, z);
-  o.head.object3D.rotation.y = yaw;
-  o.chest.object3D.position.set(x, cy, z);
-  limb(o.armL, [x - c, cy + 0.12, z + s], m.l);
-  limb(o.armR, [x + c, cy + 0.12, z - s], m.r);
-  o.handL.object3D.position.fromArray(m.l);
-  o.handR.object3D.position.fromArray(m.r);
-  const now = Date.now();
-  o.tents.forEach((t, i) => {
-    t.object3D.position.set(x + Math.cos(i * 1.05) * 0.1, cy - 0.5, z + Math.sin(i * 1.05) * 0.1);
-    t.object3D.rotation.x = Math.sin(now / 300 + i) * 0.25;
-    t.object3D.rotation.z = Math.cos(now / 350 + i) * 0.25;
-  });
-  const key = m.it ? 'it' : m.c;
-  if (o.key !== key) {
-    o.key = key;
-    paint(o.root, m.it ? '#ff2a2a' : colors[m.c]);
-  }
-}
+    position: `${x} ${y} ${z}`,
 
-// ---- multiplayer + voice ----
-function answer(p) {
-  p.on('call', call => {
-    call.answer();
-    const a = new Audio();
-    a.muted = muted;
-    audios.push(a);
-    call.on('stream', s => { a.srcObject = s; a.play().catch(() => {}); });
-  });
-}
-function handleTag(m) {
-  if (peer && m.tag === peer.id) { me.it = true; me.free = Date.now() + 3000; state = 'You are IT!'; }
-}
-function wire(c, hosting, p) {
-  c.on('open', () => {
-    if (hosting && links.length >= 7) { c.send({ full: true }); return; }
-    links.push(c);
-    state = 'Connected';
-  });
-  c.on('data', m => {
-    if (m.full) { cfg.server = cfg.server + 1; setTimeout(join, 500); return; }
-    if (m.tag) {
-      handleTag(m);
-      if (hosting) links.forEach(o => { if (o !== c && o.open) o.send(m); });
-      return;
-    }
-    show(m);
-    if (hosting) links.forEach(o => { if (o !== c && o.open) o.send(m); });
-  });
-  c.on('close', () => {
-    links = links.filter(o => o !== c);
-    if (!hosting && peer === p) setTimeout(join, 1000 + Math.random()*2000);
-  });
-}
-function join() {
-  if (typeof Peer === 'undefined') { state = 'Multiplayer did not load'; return; }
-  if (peer) peer.destroy();
-  links = [];
-  Object.keys(others).forEach(drop);
-  calls = {};
-  const room = 'khalid-ape-jungle-k17439238-' + cfg.server;
-  const host = peer = new Peer(room);
-  answer(host);
-  host.on('open', () => state = 'Waiting for players');
-  host.on('connection', c => wire(c, true, host));
-  host.on('error', e => {
-    if (peer !== host) return;
-    if (e.type !== 'unavailable-id') { state = 'Network: ' + e.type; return; }
-    host.destroy();
-    const guest = peer = new Peer();
-    answer(guest);
-    guest.on('open', () => wire(guest.connect(room), false, guest));
-  });
-}
-async function toggleMic() {
-  try {
-    if (!mic) mic = await navigator.mediaDevices.getUserMedia({ audio: true });
-    else mic.getAudioTracks().forEach(t => t.enabled = !t.enabled);
-    state = mic.getAudioTracks()[0].enabled ? 'Mic on' : 'Mic off';
-  } catch (e) { state = 'Mic blocked'; }
-}
+    width: w,
 
-// ---- computer ----
-const next = (list, v) => list[(list.indexOf(v)+1) % list.length];
-function buildComputer() {
-  make('a-box', { position: '0 1.75 -1.66', width: 1.5, height: 0.65, depth: 0.08, color: '#111111' });
-  panel = make('a-text', { position: '0 1.75 -1.6', align: 'center', width: 1.5, color: '#66ff88' });
-  const actions = {
-    SPEED: () => cfg.speed = next([4,6,8,10], cfg.speed),
-    JUMP: () => cfg.jump = next([1,1.2,1.5,1.8], cfg.jump),
-    FLOOR: () => { cfg.floor = next([0.4,0.6,0.8], cfg.floor); setFloor(); },
-    COLOR: () => { acct.color = (acct.color + 1) % colors.length; store.save(acct); },
-    GRAVITY: () => cfg.gravity = next([1.5,2.5,4,6,9.8], cfg.gravity),
-    SERVER: () => { cfg.server = cfg.server + 1; state = 'Connecting...'; join(); },
-    HOME: () => document.querySelector('[gorilla]').object3D.position.set(0,0,0),
-    MIC: toggleMic,
-    MUTE: () => { muted = !muted; audios.forEach(a => a.muted = muted); },
-    MODE: () => setMode(next(['FREE','TAG','LAVA'], cfg.mode)),
-    'BE IT': () => { me.it = true; me.free = Date.now() + 3000; },
-    'NEW ID': () => { acct = newAccount(); store.save(acct); }
+    height: h,
+
+    depth: d,
+
+    color
+
+  });
+
+  const s = {
+
+    el,
+
+    min: [x-w/2, y-h/2, z-d/2],
+
+    max: [x+w/2, y+h/2, z+d/2]
+
   };
-  Object.keys(actions).forEach((name, i) => {
-    const row = Math.floor(i / 4);
-    const x = (i % 4 - 1.5) * 0.4, y = 1.28 - row * 0.24;
-    const el = make('a-box', { position: `${x} ${y} -1.6`, width: 0.34, height: 0.16, depth: 0.08, color: '#ffd54f' });
-    make('a-text', { value: name, position: '0 0 0.05', align: 'center', color: '#000000', width: 1.6 }, el);
-    buttons.push({ x, y, z: -1.6, run: actions[name] });
-  });
+
+  solids.push(s);
+
+  return s;
+
 }
 
-// ---- gorilla movement ----
-AFRAME.registerComponent('gorilla', {
-  init() {
-    this.v = new THREE.Vector3();
-    this.hands = [...this.el.querySelectorAll('.hand')].map(el => ({ el, last: new THREE.Vector3() }));
-    this.sent = 0; this.saveAt = 0; this.coinAt = 20000;
-  },
-  reset() { this.v.set(0, 0, 0); this.hands.forEach(h => h.anchor = null); },
-  tick(t, ms) {
-    if (!panel) return;
-    const dt = Math.min(ms/1000, 0.05) || 0.016;
-    const rig = this.el.object3D.position;
-    const cam = this.el.querySelector('a-camera').object3D;
-    if (this.el.sceneEl.is('vr-mode')) {
-      const before = rig.clone(), sum = new THREE.Vector3();
-      let count = 0;
-      for (const h of this.hands) {
-        const local = h.el.object3D.position;
-        const delta = local.clone().sub(h.last);
-        h.last.copy(local);
-        const world = rig.clone().add(local);
-        if (h.anchor && delta.getComponent(h.axis)*h.sign > 0.004) h.anchor = null;
-        if (!h.anchor) {
-          const hit = touch(world, 0.1);
-          if (hit && hit.s === ground && cfg.mode === 'LAVA') { respawn(); return; }
-          if (hit && delta.getComponent(hit.i)*hit.sign <= 0.004) {
-            h.anchor = world.clone().setComponent(hit.i, hit.face);
-            h.axis = hit.i;
-            h.sign = hit.sign;
-          }
-        }
-        if (h.anchor) { sum.add(h.anchor).sub(local); count++; }
-        for (const b of buttons)
-          if (t > pressed && Math.hypot(world.x-b.x, world.y-b.y, world.z-b.z) < 0.14) {
-            pressed = t + 700;
-            b.run();
-          }
-      }
-      if (count) {
-        rig.copy(sum.divideScalar(count));
-        this.v.copy(rig).sub(before).divideScalar(dt).multiplyScalar(cfg.jump).clampLength(0, cfg.speed);
-      } else {
-        this.v.y -= cfg.gravity*dt;
-        rig.addScaledVector(this.v, dt);
-      }
-      if (cfg.mode === 'LAVA' && rig.y <= 0.02) { respawn(); return; }
-    }
-    if (rig.y < 0) { rig.y = 0; this.v.set(0,0,0); }
-    const wall = touch(rig.clone().add(cam.position), 0.2);
-    if (wall) {
-      const axis = 'xyz'[wall.i];
-      rig[axis] = wall.face - cam.position[axis];
-      this.v[axis] = 0;
-    }
-    if (t < this.sent) return;
-    this.sent = t + 66;
-    paint(this.el, me.it ? '#ff2a2a' : colors[acct.color]);
-    const at = o => rig.clone().add(o.position);
-    const head = at(cam), hl = at(this.hands[0].el.object3D), hr = at(this.hands[1].el.object3D);
-    if (cfg.mode === 'TAG' && me.it && Date.now() > me.free) {
-      for (const id in others) {
-        const p = others[id].head.object3D.position;
-        if ([head, hl, hr].some(v => v.distanceTo(p) < 0.6)) {
-          links.forEach(c => { if (c.open) c.send({ tag: id }); });
-          me.it = false; me.free = Date.now() + 3000;
-          acct.coins += 5; state = 'Tagged! +5 coins';
-          break;
-        }
-      }
-    }
-    if (peer && peer.id) {
-      const m = { id: peer.id, c: acct.color, it: me.it, yaw: cam.rotation.y,
-        h: head.toArray(), l: hl.toArray(), r: hr.toArray() };
-      links.forEach(c => { if (c.open) c.send(m); });
-    }
-    for (const id in others) {
-      if (Date.now() - others[id].seen > 5000) drop(id);
-      else if (mic && !calls[id] && peer.open) calls[id] = peer.call(id, mic);
-    }
-    if (t > this.coinAt) { acct.coins++; this.coinAt = t + 20000; }
-    if (t > this.saveAt) { this.saveAt = t + 5000; store.save(acct); }
-    panel.setAttribute('value',
-      `${acct.name}  Coins ${acct.coins}  Code ${acct.code}\nMode ${cfg.mode}${me.it ? '  YOU ARE IT' : ''}  Server ${cfg.server}  Players ${Object.keys(others).length+1}\nSpeed ${cfg.speed} Jump ${cfg.jump} Floor ${cfg.floor} Gravity ${cfg.gravity}\n${state}`);
-  }
-});
+function touch(p, r) {
 
-AFRAME.registerComponent('phone', {
-  init() {
-    this.vy = 0; this.dx = 0; this.dy = 0;
-    if (!('ontouchstart' in window)) return;
-    const pad = document.createElement('div');
-    pad.style.cssText = 'position:fixed;left:30px;bottom:30px;width:200px;height:200px;border-radius:50%;background:rgba(255,255,255,.3);z-index:9998;touch-action:none';
-    const jump = document.createElement('button');
-    jump.textContent = 'JUMP';
-    jump.style.cssText = 'position:fixed;right:30px;bottom:50px;width:140px;height:140px;border-radius:50%;font-size:30px;z-index:9998';
-    jump.ontouchstart = () => { if (this.el.object3D.position.y <= 0.01) this.vy = 2.2 * cfg.jump; };
-    let o;
-    pad.ontouchstart = e => { o = e.touches[0]; e.preventDefault(); };
-    pad.ontouchmove = e => {
-      const t = e.touches[0];
-      this.dx = Math.max(-1, Math.min(1, (t.clientX - o.clientX) / 70));
-      this.dy = Math.max(-1, Math.min(1, (t.clientY - o.clientY) / 70));
-      e.preventDefault();
-    };
-    pad.ontouchend = () => { this.dx = 0; this.dy = 0; };
-    document.body.append(pad, jump);
-  },
-  tick(t, ms) {
-    if (this.el.sceneEl.is('vr-mode')) return;
-    const dt = Math.min(ms / 1000, 0.05) || 0.016;
-    const rig = this.el.object3D.position;
-    const yaw = this.el.querySelector('a-camera').object3D.rotation.y;
-    const sp = 3 * dt;
-    rig.x += (this.dx * Math.cos(yaw) + this.dy * Math.sin(yaw)) * sp;
-    rig.z += (-this.dx * Math.sin(yaw) + this.dy * Math.cos(yaw)) * sp;
-    this.vy -= cfg.gravity * dt;
-    rig.y += this.vy * dt;
-    if (rig.y < 0) { rig.y = 0; this.vy = 0; }
-  }
-});
+  const a = [p.x, p.y, p.z];
 
-AFRAME.registerComponent('world', {
-  init() {
-    this.el.addEventListener('loaded', () => {
-      document.querySelectorAll('.hand').forEach(h => makeHand(h));
-      buildMap(); setFloor(); buildComputer(); join();
+  for (const s of solids) {
+
+    if (a.some((v, i) =>
+
+      v < s.min[i]-r || v > s.max[i]+r
+
+    )) continue;
+
+    let best;
+
+    for (let i = 0; i < 3; i++) {
+
+      for (const [face, sign] of [
+
+        [s.min[i]-r, -1],
+
+        [s.max[i]+r, 1]
+
+      ]) {
+
+        const d = Math.abs(a[i] - face);
+
+        if (!best || d < best.d) {
+
+          best = { d, i, face, sign, s };
+
+        }
+
+      }
+
+    }
+
+    return best;
+
+  }
+
+}
+
+function setFloor() {
+
+  ground.min[1] = cfg.floor - 6;
+
+  ground.max[1] = cfg.floor;
+
+  ground.el.object3D.position.y = cfg.floor - 3;
+
+}
+
+function setMode(m) {
+
+  cfg.mode = m;
+
+  ground.el.setAttribute(
+
+    'color',
+
+    m === 'LAVA' ? '#ff4500' : '#3f8f3a'
+
+  );
+
+  me.it = false;
+
+}
+
+// =================================================
+
+// WORLD
+
+// =================================================
+
+function buildMap() {
+
+  ground = block(0, -2.4, 0, 60, 6, 60, '#3f8f3a');
+
+  [[0,-30,60,1],[0,30,60,1],
+
+   [-30,0,1,60],[30,0,1,60]].forEach(
+
+    ([x,z,w,d]) =>
+
+      block(x,4,z,w,8,d,'#6b6f76')
+
+  );
+
+  for (let i = 0; i < 22; i++) {
+
+    const a = i*2.4;
+
+    const r = 8 + (i*7)%19;
+
+    const h = 4 + i%4;
+
+    const x = Math.cos(a)*r;
+
+    const z = Math.sin(a)*r;
+
+    block(x,h/2,z,0.8,h,0.8,'#6e4a2a');
+
+    block(x,h+0.4,z,3,0.8,3,'#2e7d32');
+
+  }
+
+  for (let i = 0; i < 6; i++) {
+
+    block(-6,0.5+i*0.25,-6-i*1.3,
+
+      2,0.5+i*0.5,1.2,'#a1887f');
+
+  }
+
+  block(-6,3.4,-16,6,0.4,5,'#c69c6d');
+
+  block(8,2,-8,4,4,0.6,'#ff8a65');
+
+  block(12,1,6,4,2,4,'#90a4ae');
+
+}
+
+function respawn() {
+
+  const rig = document.querySelector('[gorilla]').object3D.position;
+
+  rig.set(-6,3,-16);
+
+  document.querySelector('[gorilla]').components.gorilla.reset();
+
+  state = 'Respawned';
+
+}
+
+// =================================================
+
+// HANDS
+
+// =================================================
+
+function makeHand(parent) {
+
+  const h = make('a-entity', {}, parent);
+
+  const skin = (w,hh,d,pos,rot) =>
+
+    make('a-box', {
+
+      class:'skin',
+
+      width:w,
+
+      height:hh,
+
+      depth:d,
+
+      color:colors[0],
+
+      position:pos,
+
+      rotation:rot || '0 0 0'
+
+    },h);
+
+  skin(0.08,0.03,0.09,'0 0 0');
+
+  [-0.03,-0.01,0.01,0.03].forEach(x =>
+
+    skin(0.016,0.016,0.07,`${x} 0 -0.075`)
+
+  );
+
+  skin(0.018,0.016,0.055,'0.05 0 -0.02','0 40 0');
+
+  return h;
+
+}
+
+function paint(root,color) {
+
+  root.querySelectorAll('.skin').forEach(e =>
+
+    e.setAttribute('color',color)
+
+  );
+
+}
+
+function limb(e,a,b) {
+
+  const A = new THREE.Vector3().fromArray(a);
+
+  const B = new THREE.Vector3().fromArray(b);
+
+  const d = B.clone().sub(A);
+
+  const len = d.length() || 0.01;
+
+  e.object3D.position.copy(A).addScaledVector(d,0.5);
+
+  e.object3D.quaternion.setFromUnitVectors(UP,d.normalize());
+
+  e.object3D.scale.set(1,len,1);
+
+}
+
+// =================================================
+
+// JELLYFISH PLAYER
+
+// =================================================
+
+function jelly() {
+
+  const root = make('a-entity',{});
+
+  const head = make('a-entity',{},root);
+
+  make('a-sphere',{
+
+    class:'skin',
+
+    radius:0.22,
+
+    opacity:0.65,
+
+    transparent:true,
+
+    color:colors[0]
+
+  },head);
+
+  make('a-sphere',{
+
+    position:'-0.08 0.02 -0.19',
+
+    radius:0.03,
+
+    color:'#000000'
+
+  },head);
+
+  make('a-sphere',{
+
+    position:'0.08 0.02 -0.19',
+
+    radius:0.03,
+
+    color:'#000000'
+
+  },head);
+
+  const chest = make('a-sphere',{
+
+    class:'skin',
+
+    radius:0.2,
+
+    scale:'1 1.2 0.8',
+
+    opacity:0.8,
+
+    transparent:true,
+
+    color:colors[0]
+
+  },root);
+
+  const armL = make('a-cylinder',{
+
+    class:'skin',
+
+    radius:0.035,
+
+    height:1,
+
+    color:colors[0]
+
+  },root);
+
+  const armR = make('a-cylinder',{
+
+    class:'skin',
+
+    radius:0.035,
+
+    height:1,
+
+    color:colors[0]
+
+  },root);
+
+  const handL = makeHand(root);
+
+  const handR = makeHand(root);
+
+  const tents = [];
+
+  for (let i=0;i<6;i++) {
+
+    tents.push(make('a-cylinder',{
+
+      class:'skin',
+
+      radius:0.02,
+
+      height:0.7,
+
+      opacity:0.7,
+
+      transparent:true,
+
+      color:colors[0]
+
+    },root));
+
+  }
+
+  return {
+
+    root,head,chest,armL,armR,
+
+    handL,handR,tents,key:'',seen:0
+
+  };
+
+}
+
+function drop(id) {
+
+  if (others[id]) others[id].root.remove();
+
+  if (calls[id]) calls[id].close();
+
+  delete others[id];
+
+  delete calls[id];
+
+}
+
+function show(m) {
+
+  if (!peer || m.id === peer.id || !m.h) return;
+
+  const o = others[m.id] || (others[m.id] = jelly());
+
+  o.seen = Date.now();
+
+  const [x,y,z] = m.h;
+
+  const yaw = m.yaw;
+
+  const cy = y-0.4;
+
+  const c = Math.cos(yaw)*0.25;
+
+  const s = Math.sin(yaw)*0.25;
+
+  o.head.object3D.position.set(x,y,z);
+
+  o.head.object3D.rotation.y = yaw;
+
+  o.chest.object3D.position.set(x,cy,z);
+
+  limb(o.armL,[x-c,cy+0.12,z+s],m.l);
+
+  limb(o.armR,[x+c,cy+0.12,z-s],m.r);
+
+  o.handL.object3D.position.fromArray(m.l);
+
+  o.handR.object3D.position.fromArray(m.r);
+
+  const now = Date.now();
+
+  o.tents.forEach((t,i) => {
+
+    t.object3D.position.set(
+
+      x+Math.cos(i*1.05)*0.1,
+
+      cy-0.5,
+
+      z+Math.sin(i*1.05)*0.1
+
+    );
+
+    t.object3D.rotation.x = Math.sin(now/300+i)*0.25;
+
+    t.object3D.rotation.z = Math.cos(now/350+i)*0.25;
+
+  });
+
+  const key = m.it ? 'it' : m.c;
+
+  if (o.key !== key) {
+
+    o.key = key;
+
+    paint(o.root,m.it ? '#ff2a2a' : colors[m.c]);
+
+  }
+
+}
+
+// =================================================
+
+// MULTIPLAYER AND VOICE
+
+// =================================================
+
+function answer(p) {
+
+  p.on('call',call => {
+
+    call.answer();
+
+    const a = new Audio();
+
+    a.muted = muted;
+
+    audios.push(a);
+
+    call.on('stream',s => {
+
+      a.srcObject = s;
+
+      a.play().catch(() => {});
+
     });
+
+  });
+
+}
+
+function handleTag(m) {
+
+  if (peer && m.tag === peer.id) {
+
+    me.it = true;
+
+    me.free = Date.now()+3000;
+
+    state = 'You are IT!';
+
   }
+
+}
+
+function wire(c,hosting,p) {
+
+  c.on('open',() => {
+
+    if (hosting && links.length >= 7) {
+
+      c.send({full:true});
+
+      return;
+
+    }
+
+    links.push(c);
+
+    state = 'Connected';
+
+  });
+
+  c.on('data',m => {
+
+    if (m.full) {
+
+      cfg.server++;
+
+      setTimeout(join,500);
+
+      return;
+
+    }
+
+    if (m.tag) {
+
+      handleTag(m);
+
+      if (hosting) {
+
+        links.forEach(o => {
+
+          if (o !== c && o.open) o.send(m);
+
+        });
+
+      }
+
+      return;
+
+    }
+
+    show(m);
+
+    if (hosting) {
+
+      links.forEach(o => {
+
+        if (o !== c && o.open) o.send(m);
+
+      });
+
+    }
+
+  });
+
+  c.on('close',() => {
+
+    links = links.filter(o => o !== c);
+
+    if (!hosting && peer === p) {
+
+      setTimeout(join,1000+Math.random()*2000);
+
+    }
+
+  });
+
+}
+
+function join() {
+
+  if (typeof Peer === 'undefined') {
+
+    state = 'Multiplayer did not load';
+
+    return;
+
+  }
+
+  if (peer) peer.destroy();
+
+  links = [];
+
+  Object.keys(others).forEach(drop);
+
+  calls = {};
+
+  const room = 'khalid-ape-jungle-k17439238-'+cfg.server;
+
+  const host = peer = new Peer(room);
+
+  answer(host);
+
+  host.on('open',() => state = 'Waiting for players');
+
+  host.on('connection',c => wire(c,true,host));
+
+  host.on('error',e => {
+
+    if (peer !== host) return;
+
+    if (e.type !== 'unavailable-id') {
+
+      state = 'Network: '+e.type;
+
+      return;
+
+    }
+
+    host.destroy();
+
+    const guest = peer = new Peer();
+
+    answer(guest);
+
+    guest.on('open',() =>
+
+      wire(guest.connect(room),false,guest)
+
+    );
+
+  });
+
+}
+
+async function toggleMic() {
+
+  try {
+
+    if (!mic) {
+
+      mic = await navigator.mediaDevices.getUserMedia({audio:true});
+
+    } else {
+
+      mic.getAudioTracks().forEach(t => t.enabled = !t.enabled);
+
+    }
+
+    state = mic.getAudioTracks()[0].enabled ? 'Mic on' : 'Mic off';
+
+  } catch(e) {
+
+    state = 'Mic blocked';
+
+  }
+
+}
+
+// =================================================
+
+// ORIGINAL COMPUTER
+
+// =================================================
+
+const next = (list,v) =>
+
+  list[(list.indexOf(v)+1)%list.length];
+
+function buildComputer() {
+
+  make('a-box',{
+
+    position:'0 1.75 -1.66',
+
+    width:1.5,
+
+    height:0.65,
+
+    depth:0.08,
+
+    color:'#111111'
+
+  });
+
+  panel = make('a-text',{
+
+    position:'0 1.75 -1.6',
+
+    align:'center',
+
+    width:1.5,
+
+    color:'#66ff88'
+
+  });
+
+  const actions = {
+
+    SPEED:()=>cfg.speed=next([4,6,8,10],cfg.speed),
+
+    JUMP:()=>cfg.jump=next([1,1.2,1.5,1.8],cfg.jump),
+
+    FLOOR:()=>{
+
+      cfg.floor=next([0.4,0.6,0.8],cfg.floor);
+
+      setFloor();
+
+    },
+
+    COLOR:()=>{
+
+      acct.color=(acct.color+1)%colors.length;
+
+      store.save(acct);
+
+    },
+
+    GRAVITY:()=>cfg.gravity=next([1.5,2.5,4,6,9.8],cfg.gravity),
+
+    SERVER:()=>{
+
+      cfg.server++;
+
+      state='Connecting...';
+
+      join();
+
+    },
+
+    HOME:()=>respawn(),
+
+    MIC:toggleMic,
+
+    MUTE:()=>{
+
+      muted=!muted;
+
+      audios.forEach(a=>a.muted=muted);
+
+    },
+
+    MODE:()=>setMode(next(['FREE','TAG','LAVA'],cfg.mode)),
+
+    'BE IT':()=>{
+
+      me.it=true;
+
+      me.free=Date.now()+3000;
+
+    },
+
+    'NEW ID':()=>{
+
+      acct=newAccount();
+
+      store.save(acct);
+
+    }
+
+  };
+
+  Object.keys(actions).forEach((name,i) => {
+
+    const row=Math.floor(i/4);
+
+    const x=(i%4-1.5)*0.4;
+
+    const y=1.28-row*0.24;
+
+    const el=make('a-box',{
+
+      position:`${x} ${y} -1.6`,
+
+      width:0.34,
+
+      height:0.16,
+
+      depth:0.08,
+
+      color:'#ffd54f'
+
+    });
+
+    make('a-text',{
+
+      value:name,
+
+      position:'0 0 0.05',
+
+      align:'center',
+
+      color:'#000000',
+
+      width:1.6
+
+    },el);
+
+    buttons.push({x,y,z:-1.6,run:actions[name]});
+
+  });
+
+}
+
+// =================================================
+
+// NEW ADMIN SYSTEM
+
+// =================================================
+
+function buildAdminSystem() {
+
+  const style = document.createElement('style');
+
+  style.textContent = `
+
+    #adminOpen {
+
+      position:fixed;
+
+      top:190px;
+
+      left:15px;
+
+      z-index:10000;
+
+      padding:15px 22px;
+
+      font-size:20px;
+
+      font-weight:bold;
+
+      background:#101827;
+
+      color:#66ff99;
+
+      border:2px solid #66ff99;
+
+      border-radius:12px;
+
+    }
+
+    #adminPanel {
+
+      display:none;
+
+      position:fixed;
+
+      inset:3%;
+
+      z-index:10001;
+
+      overflow:auto;
+
+      box-sizing:border-box;
+
+      background:#101827;
+
+      color:white;
+
+      border:3px solid #66ff99;
+
+      border-radius:20px;
+
+      padding:20px;
+
+      font-family:Arial,sans-serif;
+
+    }
+
+    #adminPanel h1 {
+
+      color:#66ff99;
+
+    }
+
+    #adminPanel h3 {
+
+      color:#7ddfff;
+
+      border-bottom:1px solid #345;
+
+      padding-bottom:6px;
+
+    }
+
+    #adminPanel button {
+
+      background:#263b48;
+
+      color:#66ff99;
+
+      border:1px solid #66ff99;
+
+      border-radius:9px;
+
+      padding:12px;
+
+      margin:5px;
+
+      font-size:15px;
+
+    }
+
+    #adminPanel input {
+
+      display:block;
+
+      box-sizing:border-box;
+
+      width:100%;
+
+      max-width:400px;
+
+      padding:13px;
+
+      margin:10px 0;
+
+      border-radius:8px;
+
+      border:1px solid #66ff99;
+
+      font-size:16px;
+
+    }
+
+    #adminPanel .danger {
+
+      color:#ff7777;
+
+      border-color:#ff7777;
+
+    }
+
+  `;
+
+  document.head.appendChild(style);
+
+  const open = document.createElement('button');
+
+  open.id = 'adminOpen';
+
+  open.textContent = '👑 ADMIN';
+
+  document.body.appendChild(open);
+
+  const box = document.createElement('div');
+
+  box.id = 'adminPanel';
+
+  document.body.appendChild(box);
+
+  open.onclick = () => {
+
+    if (isAdmin) {
+
+      showAdmin();
+
+      return;
+
+    }
+
+    box.innerHTML = `
+
+      <h1>🪼 JELLY JUNGLE</h1>
+
+      <h2>👑 ADMIN LOGIN</h2>
+
+      <input id="adminUser" placeholder="Admin username">
+
+      <input id="adminPass" type="password"
+
+        placeholder="Admin password">
+
+      <button id="adminLogin">LOGIN</button>
+
+      <button id="adminClose">CLOSE</button>
+
+      <p id="adminMessage"></p>
+
+    `;
+
+    box.style.display = 'block';
+
+    document.getElementById('adminClose').onclick = () => {
+
+      box.style.display = 'none';
+
+    };
+
+    document.getElementById('adminLogin').onclick = () => {
+
+      const u = document.getElementById('adminUser').value;
+
+      const p = document.getElementById('adminPass').value;
+
+      if (
+
+        u === ADMIN_CONFIG.username &&
+
+        p === ADMIN_CONFIG.password
+
+      ) {
+
+        isAdmin = true;
+
+        showAdmin();
+
+      } else {
+
+        document.getElementById('adminMessage').textContent =
+
+          'Incorrect username or password!';
+
+      }
+
+    };
+
+  };
+
+  function showAdmin() {
+
+    if (!isAdmin) return;
+
+    box.innerHTML = `
+
+      <h1>👑 JELLY JUNGLE</h1>
+
+      <h2>ADMIN CONTROL CENTER</h2>
+
+      <p>Welcome, ${ADMIN_CONFIG.username}</p>
+
+      <h3>YOUR ACCOUNT</h3>
+
+      <p id="adminStats"></p>
+
+      <h3>PLAYER CONTROLS</h3>
+
+      <button id="giveCoins">+1000 COINS</button>
+
+      <button id="changeColor">CHANGE COLOR</button>
+
+      <button id="teleport">RESPAWN</button>
+
+      <button id="newAccount">NEW ACCOUNT</button>
+
+      <h3>MOVEMENT SETTINGS</h3>
+
+      <button id="speed">CHANGE SPEED</button>
+
+      <button id="jump">CHANGE JUMP</button>
+
+      <button id="gravity">CHANGE GRAVITY</button>
+
+      <button id="floor">CHANGE FLOOR</button>
+
+      <h3>WORLD SETTINGS</h3>
+
+      <button id="mode">CHANGE GAME MODE</button>
+
+      <button id="server">CHANGE SERVER</button>
+
+      <button id="beIt">BECOME IT</button>
+
+      <h3>MULTIPLAYER</h3>
+
+      <p id="playerList"></p>
+
+      <h3>ADMIN SESSION</h3>
+
+      <button id="refresh">REFRESH PANEL</button>
+
+      <button id="logout" class="danger">LOG OUT</button>
+
+      <button id="closeAdmin">CLOSE PANEL</button>
+
+    `;
+
+    box.style.display = 'block';
+
+    const action = (id,fn) => {
+
+      document.getElementById(id).onclick = () => {
+
+        if (!isAdmin) return;
+
+        fn();
+
+        updateStats();
+
+      };
+
+    };
+
+    action('giveCoins',() => {
+
+      acct.coins += 1000;
+
+      store.save(acct);
+
+    });
+
+    action('changeColor',() => {
+
+      acct.color = (acct.color+1)%colors.length;
+
+      store.save(acct);
+
+    });
+
+    action('teleport',respawn);
+
+    action('newAccount',() => {
+
+      acct = newAccount();
+
+      store.save(acct);
+
+    });
+
+    action('speed',() => {
+
+      cfg.speed = next([4,6,8,10],cfg.speed);
+
+    });
+
+    action('jump',() => {
+
+      cfg.jump = next([1,1.2,1.5,1.8],cfg.jump);
+
+    });
+
+    action('gravity',() => {
+
+      cfg.gravity = next([1.5,2.5,4,6,9.8],cfg.gravity);
+
+    });
+
+    action('floor',() => {
+
+      cfg.floor = next([0.4,0.6,0.8],cfg.floor);
+
+      setFloor();
+
+    });
+
+    action('mode',() => {
+
+      setMode(next(['FREE','TAG','LAVA'],cfg.mode));
+
+    });
+
+    action('server',() => {
+
+      cfg.server++;
+
+      state = 'Connecting...';
+
+      join();
+
+    });
+
+    action('beIt',() => {
+
+      me.it = true;
+
+      me.free = Date.now()+3000;
+
+    });
+
+    document.getElementById('refresh').onclick = updateStats;
+
+    document.getElementById('logout').onclick = () => {
+
+      isAdmin = false;
+
+      box.style.display = 'none';
+
+    };
+
+    document.getElementById('closeAdmin').onclick = () => {
+
+      box.style.display = 'none';
+
+    };
+
+    updateStats();
+
+  }
+
+  function updateStats() {
+
+    if (!isAdmin) return;
+
+    const stats = document.getElementById('adminStats');
+
+    const list = document.getElementById('playerList');
+
+    if (!stats || !list) return;
+
+    stats.textContent =
+
+      acct.name +
+
+      ' | Coins: ' + acct.coins +
+
+      ' | Code: ' + acct.code;
+
+    list.textContent =
+
+      'Connected players: ' +
+
+      (Object.keys(others).length+1) +
+
+      ' | Server: ' + cfg.server;
+
+  }
+
+}
+
+// =================================================
+
+// GORILLA MOVEMENT
+
+// =================================================
+
+AFRAME.registerComponent('gorilla',{
+
+  init() {
+
+    this.v = new THREE.Vector3();
+
+    this.hands = [...this.el.querySelectorAll('.hand')]
+
+      .map(el => ({
+
+        el,
+
+        last:new THREE.Vector3()
+
+      }));
+
+    this.sent=0;
+
+    this.saveAt=0;
+
+    this.coinAt=20000;
+
+  },
+
+  reset() {
+
+    this.v.set(0,0,0);
+
+    this.hands.forEach(h => h.anchor=null);
+
+  },
+
+  tick(t,ms) {
+
+    if (!panel) return;
+
+    const dt=Math.min(ms/1000,0.05)||0.016;
+
+    const rig=this.el.object3D.position;
+
+    const cam=this.el.querySelector('a-camera').object3D;
+
+    if (this.el.sceneEl.is('vr-mode')) {
+
+      const before=rig.clone();
+
+      const sum=new THREE.Vector3();
+
+      let count=0;
+
+      for (const h of this.hands) {
+
+        const local=h.el.object3D.position;
+
+        const delta=local.clone().sub(h.last);
+
+        h.last.copy(local);
+
+        const world=rig.clone().add(local);
+
+        if (h.anchor &&
+
+          delta.getComponent(h.axis)*h.sign>0.004) {
+
+          h.anchor=null;
+
+        }
+
+        if (!h.anchor) {
+
+          const hit=touch(world,0.1);
+
+          if (hit && hit.s===ground && cfg.mode==='LAVA') {
+
+            respawn();
+
+            return;
+
+          }
+
+          if (hit && delta.getComponent(hit.i)*hit.sign<=0.004) {
+
+            h.anchor=world.clone().setComponent(hit.i,hit.face);
+
+            h.axis=hit.i;
+
+            h.sign=hit.sign;
+
+          }
+
+        }
+
+        if (h.anchor) {
+
+          sum.add(h.anchor).sub(local);
+
+          count++;
+
+        }
+
+        for (const b of buttons) {
+
+          if (t>pressed &&
+
+            Math.hypot(
+
+              world.x-b.x,
+
+              world.y-b.y,
+
+              world.z-b.z
+
+            )<0.14) {
+
+            pressed=t+700;
+
+            b.run();
+
+          }
+
+        }
+
+      }
+
+      if (count) {
+
+        rig.copy(sum.divideScalar(count));
+
+        this.v.copy(rig)
+
+          .sub(before)
+
+          .divideScalar(dt)
+
+          .multiplyScalar(cfg.jump)
+
+          .clampLength(0,cfg.speed);
+
+      } else {
+
+        this.v.y-=cfg.gravity*dt;
+
+        rig.addScaledVector(this.v,dt);
+
+      }
+
+      if (cfg.mode==='LAVA' && rig.y<=0.02) {
+
+        respawn();
+
+        return;
+
+      }
+
+    }
+
+    if (rig.y<0) {
+
+      rig.y=0;
+
+      this.v.set(0,0,0);
+
+    }
+
+    const wall=touch(rig.clone().add(cam.position),0.2);
+
+    if (wall) {
+
+      const axis='xyz'[wall.i];
+
+      rig[axis]=wall.face-cam.position[axis];
+
+      this.v[axis]=0;
+
+    }
+
+    if (t<this.sent) return;
+
+    this.sent=t+66;
+
+    paint(this.el,me.it?'#ff2a2a':colors[acct.color]);
+
+    const at=o=>rig.clone().add(o.position);
+
+    const head=at(cam);
+
+    const hl=at(this.hands[0].el.object3D);
+
+    const hr=at(this.hands[1].el.object3D);
+
+    if (cfg.mode==='TAG' && me.it && Date.now()>me.free) {
+
+      for (const id in others) {
+
+        const p=others[id].head.object3D.position;
+
+        if ([head,hl,hr].some(v=>v.distanceTo(p)<0.6)) {
+
+          links.forEach(c=>{
+
+            if (c.open) c.send({tag:id});
+
+          });
+
+          me.it=false;
+
+          me.free=Date.now()+3000;
+
+          acct.coins+=5;
+
+          state='Tagged! +5 coins';
+
+          break;
+
+        }
+
+      }
+
+    }
+
+    if (peer && peer.id) {
+
+      const m={
+
+        id:peer.id,
+
+        c:acct.color,
+
+        it:me.it,
+
+        yaw:cam.rotation.y,
+
+        h:head.toArray(),
+
+        l:hl.toArray(),
+
+        r:hr.toArray()
+
+      };
+
+      links.forEach(c=>{
+
+        if (c.open) c.send(m);
+
+      });
+
+    }
+
+    for (const id in others) {
+
+      if (Date.now()-others[id].seen>5000) {
+
+        drop(id);
+
+      } else if (mic && !calls[id] && peer.open) {
+
+        calls[id]=peer.call(id,mic);
+
+      }
+
+    }
+
+    if (t>this.coinAt) {
+
+      acct.coins++;
+
+      this.coinAt=t+20000;
+
+    }
+
+    if (t>this.saveAt) {
+
+      this.saveAt=t+5000;
+
+      store.save(acct);
+
+    }
+
+    panel.setAttribute('value',
+
+      `${acct.name} Coins ${acct.coins} Code ${acct.code}
+
+Mode ${cfg.mode}${me.it?' YOU ARE IT':''}
+
+Server ${cfg.server} Players ${Object.keys(others).length+1}
+
+Speed ${cfg.speed} Jump ${cfg.jump}
+
+Floor ${cfg.floor} Gravity ${cfg.gravity}
+
+${state}`
+
+    );
+
+  }
+
 });
+
+// =================================================
+
+// MOBILE CONTROLS
+
+// =================================================
+
+AFRAME.registerComponent('phone',{
+
+  init() {
+
+    this.vy=0;
+
+    this.dx=0;
+
+    this.dy=0;
+
+    if (!('ontouchstart' in window)) return;
+
+    const pad=document.createElement('div');
+
+    pad.style.cssText=
+
+      'position:fixed;left:30px;bottom:30px;width:200px;height:200px;border-radius:50%;background:rgba(255,255,255,.3);z-index:9998;touch-action:none';
+
+    const jump=document.createElement('button');
+
+    jump.textContent='JUMP';
+
+    jump.style.cssText=
+
+      'position:fixed;right:30px;bottom:50px;width:140px;height:140px;border-radius:50%;font-size:30px;z-index:9998';
+
+    jump.ontouchstart=e=>{
+
+      e.preventDefault();
+
+      if (this.el.object3D.position.y<=0.01) {
+
+        this.vy=2.2*cfg.jump;
+
+      }
+
+    };
+
+    let o;
+
+    pad.ontouchstart=e=>{
+
+      o=e.touches[0];
+
+      e.preventDefault();
+
+    };
+
+    pad.ontouchmove=e=>{
+
+      if (!o) return;
+
+      const t=e.touches[0];
+
+      this.dx=Math.max(-1,Math.min(1,(t.clientX-o.clientX)/70));
+
+      this.dy=Math.max(-1,Math.min(1,(t.clientY-o.clientY)/70));
+
+      e.preventDefault();
+
+    };
+
+    pad.ontouchend=()=>{
+
+      this.dx=0;
+
+      this.dy=0;
+
+      o=null;
+
+    };
+
+    document.body.append(pad,jump);
+
+  },
+
+  tick(t,ms) {
+
+    if (this.el.sceneEl.is('vr-mode')) return;
+
+    const dt=Math.min(ms/1000,0.05)||0.016;
+
+    const rig=this.el.object3D.position;
+
+    const yaw=this.el.querySelector('a-camera').object3D.rotation.y;
+
+    const sp=3*dt;
+
+    rig.x+=(this.dx*Math.cos(yaw)+this.dy*Math.sin(yaw))*sp;
+
+    rig.z+=(-this.dx*Math.sin(yaw)+this.dy*Math.cos(yaw))*sp;
+
+    this.vy-=cfg.gravity*dt;
+
+    rig.y+=this.vy*dt;
+
+    if (rig.y<0) {
+
+      rig.y=0;
+
+      this.vy=0;
+
+    }
+
+  }
+
+});
+
+// =================================================
+
+// WORLD STARTUP
+
+// =================================================
+
+AFRAME.registerComponent('world',{
+
+  init() {
+
+    this.el.addEventListener('loaded',()=>{
+
+      document.querySelectorAll('.hand').forEach(h=>makeHand(h));
+
+      buildMap();
+
+      setFloor();
+
+      buildComputer();
+
+      buildAdminSystem();
+
+      join();
+
+    });
+
+  }
+
+});
+
 </script>
 
 <a-scene world>
+
   <a-entity gorilla phone>
-    <a-camera position="0 1.6 0" wasd-controls="enabled: false"></a-camera>
-    <a-entity class="hand" position="-0.3 1 -0.3" meta-touch-controls="hand: left; model: false"></a-entity>
-    <a-entity class="hand" position="0.3 1 -0.3" meta-touch-controls="hand: right; model: false"></a-entity>
+
+    <a-camera
+
+      position="0 1.6 0"
+
+      wasd-controls="enabled: false">
+
+    </a-camera>
+
+    <a-entity
+
+      class="hand"
+
+      position="-0.3 1 -0.3"
+
+      meta-touch-controls="hand: left; model: false">
+
+    </a-entity>
+
+    <a-entity
+
+      class="hand"
+
+      position="0.3 1 -0.3"
+
+      meta-touch-controls="hand: right; model: false">
+
+    </a-entity>
+
   </a-entity>
+
   <a-sky color="#9fd8ff"></a-sky>
+
 </a-scene>
-<button onclick="toggleMic()"
-  style="position:fixed;top:120px;left:20px;z-index:9999;font-size:40px;padding:20px">MIC</button>
-<button onclick="document.querySelector('a-scene').enterVR()"
-  style="position:fixed;top:20px;left:20px;z-index:9999;font-size:40px;padding:20px">PLAY IN VR</button>
+
+<button
+
+  onclick="toggleMic()"
+
+  style="position:fixed;top:120px;left:20px;z-index:9999;font-size:30px;padding:15px">
+
+  MIC
+
+</button>
+
+<button
+
+  onclick="document.querySelector('a-scene').enterVR()"
+
+  style="position:fixed;top:20px;left:20px;z-index:9999;font-size:25px;padding:15px">
+
+  PLAY IN VR
+
+</button>
+
 </body>
+
 </html>
