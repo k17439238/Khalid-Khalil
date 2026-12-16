@@ -73,7 +73,7 @@ function setMode(m) {
   me.it = false;
 }
 function buildMap() {
-  ground = block(0, -2.4, 0, 60, 6, 60, '#3f8f3a');
+  ground = block(0, -2.4, 0, 100, 6, 100, '#3f8f3a');
   [[0,-30,60,1],[0,30,60,1],[-30,0,1,60],[30,0,1,60]].forEach(
     ([x,z,w,d]) => block(x, 4, z, w, 8, d, '#6b6f76'));
   for (let i = 0; i < 22; i++) {
@@ -97,11 +97,22 @@ function respawn() {
 
 function makeHand(parent) {
   const h = make('a-entity', {}, parent);
-  const skin = (w, hh, d, pos, rot) =>
-    make('a-box', { class: 'skin', width: w, height: hh, depth: d, color: colors[0], position: pos, rotation: rot || '0 0 0' }, h);
+  parent.rig = h;
+  const skin = (w, hh, d, pos, rot, p) =>
+    make('a-box', { class: 'skin', width: w, height: hh, depth: d, color: colors[0], position: pos, rotation: rot || '0 0 0' }, p || h);
   skin(0.08, 0.03, 0.09, '0 0 0');
-  [-0.03, -0.01, 0.01, 0.03].forEach(x => skin(0.016, 0.016, 0.07, `${x} 0 -0.075`));
-  skin(0.018, 0.016, 0.055, '0.05 0 -0.02', '0 40 0');
+  h.fingers = [];
+  [-0.03, -0.01, 0.01, 0.03].forEach((x, i) => {
+    const len = [0.06, 0.07, 0.065, 0.05][i];
+    const base = make('a-entity', { position: `${x} 0 -0.045` }, h);
+    skin(0.016, 0.016, len, `0 0 ${-len / 2}`, null, base);
+    const tip = make('a-entity', { position: `0 0 ${-len}` }, base);
+    skin(0.014, 0.014, len * 0.6, `0 0 ${-len * 0.3}`, null, tip);
+    h.fingers.push({ base, tip, curl: 0, vel: 0 });
+  });
+  const tb = make('a-entity', { position: '0.04 0 -0.01', rotation: '0 40 0' }, h);
+  skin(0.018, 0.016, 0.05, '0 0 -0.025', null, tb);
+  h.thumb = { base: tb, curl: 0, vel: 0 };
   return h;
 }
 function paint(root, color) {
@@ -300,7 +311,7 @@ AFRAME.registerComponent('gorilla', {
       }
     }
     if (peer && peer.id) {
-      const m = { id: peer.id, c: acct.color, it: me.it, yaw: cam.rotation.y,
+      const m = { id: peer.id, c: acct.color, it: me.it, o: acct.outfit | 0, ch: me.ch ? 1 : 0, yaw: cam.rotation.y,
         h: head.toArray(), l: hl.toArray(), r: hr.toArray() };
       links.forEach(c => { if (c.open) c.send(m); });
     }
@@ -693,83 +704,135 @@ goTo = function (n) { night = false; goBase(n); };
 ACTIONS.SETTINGS.push(['DAY/NIGHT', () => setNight(!night)]);
 </script>
 
+
 <script>
-setTimeout(() => {
-  const g = document.querySelector('[gorilla]');
-  const hands = [...g.querySelectorAll('.hand')];
-  const cam = g.querySelector('a-camera').object3D;
-  const grip = [false, false], N = 12;
+const clocks = [];
+function refresh() {
+  buttons.length = 0;
+  defs.forEach(d => { if (d.tab === '*' || d.tab === tab) buttons.push({ x: d.x, y: d.y, z: d.z, run: d.run }); });
+  groups.forEach(g => g.el.setAttribute('visible', g.tab === tab));
+  for (const n in tabBoxes) tabBoxes[n].forEach(b => b.setAttribute('color', n === tab ? '#ffd54f' : '#7dd3fc'));
+}
+function computer(cx, main) {
+  const root = make('a-entity', { position: `${cx} 0 0` });
+  const box = (w, h, d, x, y, z, color, p) =>
+    make('a-box', { width: w, height: h, depth: d, position: `${x} ${y} ${z}`, color }, p || root);
 
-  const rigs = hands.map(hand => {
-    const glove = make('a-entity', { visible: false }, hand);
-    const gb = (w, h, d, pos, rot) => make('a-box',
-      { width: w, height: h, depth: d, color: '#ffd84d', position: pos, rotation: rot || '0 0 0' }, glove);
-    gb(0.1, 0.045, 0.1, '0 0 0');
-    [-0.035, -0.012, 0.012, 0.035].forEach(x => gb(0.02, 0.022, 0.08, `${x} 0 -0.085`));
-    gb(0.022, 0.022, 0.06, '0.055 0 -0.02', '0 40 0');
-    const chain = make('a-entity', { visible: false }, g);
-    const beads = [];
-    for (let k = 0; k < N; k++)
-      beads.push(make('a-sphere', { radius: 0.03, color: k % 3 ? '#ffd84d' : '#ffc21a' }, chain));
-    const drips = [0, 1, 2].map(() => make('a-sphere', { radius: 0.015, color: '#ffd84d' }, chain));
-    return { glove, chain, beads, drips };
+  box(2.3, 0.06, 1.05, 0, 1.0, -1.4, '#a1887f');
+  [[-1.05, -0.95], [1.05, -0.95], [-1.05, -1.85], [1.05, -1.85]].forEach(([x, z]) => box(0.08, 0.4, 0.08, x, 0.8, z, '#6d4c41'));
+
+  box(0.3, 0.7, 0.5, 1.45, 0.95, -1.6, '#1b1b22');
+  [0.8, 0.85, 0.9].forEach(y => box(0.2, 0.02, 0.01, 1.45, y, -1.345, '#444455'));
+  make('a-sphere', { position: '1.45 1.2 -1.345', radius: 0.015, color: '#00ff66',
+    animation: 'property: scale; to: 0.3 0.3 0.3; dir: alternate; dur: 900; loop: true' }, root);
+
+  box(0.3, 0.01, 0.3, 0.98, 1.035, -1.4, '#222233');
+  make('a-sphere', { position: '0.98 1.06 -1.4', radius: 0.04, scale: '1 0.6 1.5', color: '#dddddd' }, root);
+  make('a-cylinder', { position: '-1.0 1.08 -1.7', radius: 0.05, height: 0.1, color: '#e53935' }, root);
+
+  box(0.1, 0.45, 0.06, 0, 1.25, -1.9, '#333340');
+  box(0.5, 0.03, 0.1, 0, 1.045, -1.88, '#333340');
+  box(1.8, 0.95, 0.07, 0, 1.95, -1.9, '#1c1c24');
+  box(1.66, 0.8, 0.02, 0, 1.95, -1.86, '#0b0b16');
+  box(1.66, 0.08, 0.02, 0, 1.6, -1.845, '#1a2a44');
+  make('a-text', { value: 'JELLY OS', position: '-0.78 1.6 -1.83', anchor: 'left', align: 'left', width: 1.2, color: '#7dd3fc' }, root);
+  clocks.push(make('a-text', { value: '', position: '0.78 1.6 -1.83', anchor: 'right', align: 'right', width: 1.2, color: '#ffffff' }, root));
+  const scr = make('a-text', { position: '0 2.03 -1.83', align: 'center', width: 1.5, color: '#66ff88' }, root);
+  if (main) panel = scr; else mirrors.push(scr);
+
+  box(1.75, 0.03, 0.87, 0, 1.045, -1.385, '#2b2b36');
+  const key = (name, x, z, color, parent) => {
+    const el = box(0.34, 0.03, 0.18, x, 1.07, z, color, parent);
+    make('a-text', { value: name, position: '0 0.02 0', rotation: '-90 0 0', align: 'center', color: '#000000', width: 1.5 }, el);
+    return el;
+  };
+  TABS.forEach((n, i) => {
+    const x = (i - (TABS.length - 1) / 2) * 0.33;
+    const el = key(n, x, -1.02, '#7dd3fc', root);
+    (tabBoxes[n] = tabBoxes[n] || []).push(el);
+    defs.push({ tab: '*', x: cx + x, y: 1.07, z: -1.02, run: () => { beep(); tab = n; refresh(); } });
   });
-
-  hands.forEach((hand, i) => {
-    hand.addEventListener('gripdown', () => {
-      grip[i] = true;
-      hand.querySelectorAll('.skin, .bone').forEach(e => e.setAttribute('visible', false));
-      rigs[i].glove.setAttribute('visible', true);
-      rigs[i].chain.setAttribute('visible', true);
+  TABS.forEach(t => {
+    const g = make('a-entity', {}, root);
+    groups.push({ tab: t, el: g });
+    ACTIONS[t].forEach(([name, fn], i) => {
+      const x = (i % 4 - 1.5) * 0.4, z = -1.28 - Math.floor(i / 4) * 0.22;
+      const el = key(name, x, z, '#ffd54f', g);
+      defs.push({ tab: t, x: cx + x, y: 1.07, z, run: () => {
+        el.setAttribute('scale', '1.15 0.5 1.15');
+        setTimeout(() => el.setAttribute('scale', '1 1 1'), 150);
+        beep(); fn();
+      } });
     });
-    hand.addEventListener('gripup', () => {
-      grip[i] = false;
-      hand.querySelectorAll('.skin').forEach(e => e.setAttribute('visible', true));
-      hand.querySelectorAll('.bone').forEach(e => e.setAttribute('visible', xray));
-      rigs[i].glove.setAttribute('visible', false);
-      rigs[i].chain.setAttribute('visible', false);
-    });
   });
+}
+setInterval(() => {
+  const t = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  clocks.forEach(c => c.setAttribute('value', t));
+}, 1000);
 
-  AFRAME.registerComponent('cheesestretch', {
-    tick(t) {
-      const arms = this.el.components.myarms;
-      const p = cam.position, yaw = cam.rotation.y;
-      const c = Math.cos(yaw) * 0.2, s = Math.sin(yaw) * 0.2;
-      hands.forEach((h, i) => {
-        if (arms) {
-          arms.arms[i].skin.setAttribute('visible', !grip[i]);
-          arms.arms[i].bone.setAttribute('visible', !grip[i] && xray);
-        }
-        if (!grip[i]) return;
-        const side = i ? 1 : -1;
-        const A = new THREE.Vector3(p.x + side * c, p.y - 0.25, p.z - side * s);
-        const B = h.object3D.position;
-        const L = A.distanceTo(B);
-        const thick = Math.max(0.012, 0.05 - L * 0.03);
-        const R = rigs[i];
-        R.beads.forEach((bd, k) => {
-          const u = k / (N - 1);
-          const pos = A.clone().lerp(B, u);
-          pos.y -= 0.12 * Math.sin(Math.PI * u) / (0.6 + L);
-          pos.x += Math.sin(t / 200 + k) * 0.004;
-          bd.object3D.position.copy(pos);
-          bd.object3D.scale.setScalar(thick * (0.6 + 0.8 * Math.abs(2 * u - 1)) / 0.03);
-        });
-        const mid = A.clone().lerp(B, 0.5);
-        R.drips.forEach((d, n) => {
-          const ph = (t / 900 + n / 3) % 1;
-          d.object3D.position.set(mid.x + (n - 1) * 0.02, mid.y - 0.05 - ph * 0.5, mid.z);
-          d.object3D.scale.setScalar(Math.max(0.1, 1 - ph));
-        });
-      });
-    }
-  });
-  g.setAttribute('cheesestretch', '');
-}, 2500);
 </script>
-</body>
-  <script>
+
+<script>
+(() => {
+  if (!('ontouchstart' in window)) return;
+  const css = document.createElement('style');
+  css.textContent = `
+  #mbtn{position:fixed;top:20px;right:20px;z-index:9999;font-size:34px;padding:16px 26px;border-radius:16px;border:0;background:#7dd3fc}
+  #mmenu{position:fixed;left:0;top:0;right:0;bottom:0;z-index:10000;background:rgba(10,10,25,.95);color:#fff;font-family:sans-serif;overflow:auto;padding:16px;display:none}
+  #mmenu .row{display:flex;flex-wrap:wrap;gap:10px;margin:12px 0}
+  #mmenu button{font-size:26px;padding:16px 20px;border-radius:14px;border:0;background:#ffd54f;min-width:30%;flex:1}
+  #mmenu button.tab{background:#7dd3fc}
+  #mmenu button.on{background:#ffffff;outline:4px solid #ffd54f}
+  #mmenu button.close{background:#ff7a7a;width:100%}
+  #minfo{font-size:24px;line-height:1.4;white-space:pre-wrap;color:#66ff88}`;
+  document.head.appendChild(css);
+
+  const menu = document.createElement('div'); menu.id = 'mmenu';
+  const info = document.createElement('div'); info.id = 'minfo';
+  const tabsRow = document.createElement('div'); tabsRow.className = 'row';
+  const body = document.createElement('div'); body.className = 'row';
+  let cur = 'PLAY', timer = null;
+
+  const mk = (text, cls, fn) => {
+    const b = document.createElement('button');
+    b.textContent = text; b.className = cls || '';
+    b.onclick = fn;
+    return b;
+  };
+  const upd = () => {
+    info.textContent = `${acct.name}   Coins ${acct.coins}\nCode ${acct.code}\nMode ${cfg.mode}${me.it ? '  - YOU ARE IT' : ''}   Server ${cfg.server}   Players ${Object.keys(others).length + 1}\nSpeed ${cfg.speed}  Jump ${cfg.jump}  Gravity ${cfg.gravity}\n${state}`;
+  };
+  const rename = () => {
+    const n = prompt('Pick a name (max 14 letters)', acct.name);
+    if (n && n.trim()) { acct.name = n.trim().slice(0, 14); store.save(acct); }
+  };
+  const draw = () => {
+    tabsRow.innerHTML = ''; body.innerHTML = '';
+    TABS.forEach(n => tabsRow.appendChild(mk(n, 'tab' + (n === cur ? ' on' : ''), () => { cur = n; draw(); })));
+    const list = ACTIONS[cur].concat(cur === 'ME' ? [['RENAME', rename]] : []);
+    list.forEach(([name, fn]) => body.appendChild(mk(name, '', () => { fn(); upd(); })));
+  };
+  const closeBtn = mk('CLOSE', 'close', () => {
+    menu.style.display = 'none';
+    clearInterval(timer);
+  });
+  menu.append(info, tabsRow, body, closeBtn);
+  document.body.appendChild(menu);
+
+  const open = mk('MENU', '', () => {
+    menu.style.display = 'block';
+    draw(); upd();
+    clearInterval(timer);
+    timer = setInterval(upd, 500);
+  });
+  open.id = 'mbtn';
+  document.body.appendChild(open);
+})();
+
+</script>
+
+<script>
 (() => {
   const css = document.createElement('style');
   css.textContent = `
@@ -787,5 +850,453 @@ setTimeout(() => {
   document.querySelectorAll('button[onclick*="enterVR"], button[onclick*="toggleMic"]').forEach(b => bar.appendChild(b));
   const m = document.getElementById('mbtn'); if (m) bar.appendChild(m);
 })();
+
 </script>
+
+<script>
+const OUTFITS = ['NONE', 'CROWN', 'TOP HAT', 'GLASSES', 'HEADSET', 'PARTY HAT', 'HALO'];
+function outfitMake(head, idx) {
+  head.querySelectorAll('.outfit').forEach(e => e.remove());
+  const add = (tag, a) => make(tag, Object.assign({ class: 'outfit' }, a), head);
+  if (idx === 1) {
+    add('a-cylinder', { radius: 0.2, height: 0.08, position: '0 0.24 0', color: '#ffd700' });
+    for (let i = 0; i < 5; i++) {
+      const a = i * 1.2566;
+      add('a-cone', { 'radius-bottom': 0.04, 'radius-top': 0, height: 0.12, color: '#ffd700',
+        position: `${Math.cos(a) * 0.18} 0.32 ${Math.sin(a) * 0.18}` });
+    }
+  } else if (idx === 2) {
+    add('a-cylinder', { radius: 0.25, height: 0.02, position: '0 0.22 0', color: '#111111' });
+    add('a-cylinder', { radius: 0.15, height: 0.25, position: '0 0.35 0', color: '#111111' });
+    add('a-cylinder', { radius: 0.155, height: 0.04, position: '0 0.27 0', color: '#c0392b' });
+  } else if (idx === 3) {
+    add('a-box', { width: 0.1, height: 0.07, depth: 0.02, position: '-0.08 0.02 -0.2', color: '#111111' });
+    add('a-box', { width: 0.1, height: 0.07, depth: 0.02, position: '0.08 0.02 -0.2', color: '#111111' });
+    add('a-box', { width: 0.06, height: 0.015, depth: 0.02, position: '0 0.03 -0.2', color: '#111111' });
+  } else if (idx === 4) {
+    add('a-torus', { radius: 0.23, 'radius-tubular': 0.015, arc: 180, color: '#222222' });
+    [-0.23, 0.23].forEach(x => add('a-cylinder', { radius: 0.07, height: 0.06, position: `${x} 0 0`, rotation: '0 0 90', color: '#222222' }));
+  } else if (idx === 5) {
+    add('a-cone', { 'radius-bottom': 0.12, 'radius-top': 0, height: 0.3, position: '0 0.36 0', color: '#ff4fa3' });
+    add('a-sphere', { radius: 0.03, position: '0 0.52 0', color: '#ffffff' });
+  } else if (idx === 6) {
+    add('a-torus', { radius: 0.15, 'radius-tubular': 0.015, position: '0 0.4 0', rotation: '90 0 0', material: 'shader: flat; color: #fff7a8' });
+  }
+}
+const showBase = show;
+show = function (m) {
+  showBase(m);
+  const o = others[m.id];
+  if (!o || !o.head) return;
+  if (m.h) o.chestPos = [m.h[0], m.h[1] - 0.55, m.h[2]];
+  if (o.outfit === undefined || o.outfit !== (m.o | 0)) { o.outfit = m.o | 0; outfitMake(o.head, o.outfit); }
+  if (m.ch) { o.armL.setAttribute('color', '#ffd84d'); paint(o.handL, '#ffd84d'); o.chOn = true; }
+  else if (o.chOn) { o.chOn = false; o.key = ''; }
+};
+const dropBase = drop;
+drop = function (id) {
+  if (others[id] && others[id].sim) others[id].sim.remove();
+  dropBase(id);
+};
+
+const MODS = {
+  'ZERO-G': () => { cfg.gravity = 0.3; },
+  'MEGA JUMP': () => { cfg.jump = 2.2; },
+  'TURBO': () => { cfg.speed = 12; },
+  'RESET': () => { cfg.gravity = 2.5; cfg.jump = 1.2; cfg.speed = 6; }
+};
+TABS.push('OUTFIT', 'MODS');
+ACTIONS.OUTFIT = OUTFITS.map((n, i) => [n, () => { acct.outfit = i; store.save(acct); }])
+  .concat([['SKIN', () => { acct.color = (acct.color + 1) % colors.length; store.save(acct); }]]);
+ACTIONS.MODS = Object.keys(MODS).map(n => [n, MODS[n]]);
+ACTIONS.SETTINGS.push(['DETAIL', () => {
+  detail = !detail;
+  document.querySelectorAll('.deco').forEach(e => e.setAttribute('visible', detail));
+  state = detail ? 'Detail HIGH' : 'Detail LOW (faster)';
+}]);
+
+</script>
+
+<script>
+const gripState = [false, false], trigState = [false, false];
+AFRAME.registerComponent('fingers', {
+  init() {
+    this.hands = [...this.el.querySelectorAll('.hand')];
+    this.hands.forEach((h, i) => {
+      h.addEventListener('gripdown', () => gripState[i] = true);
+      h.addEventListener('gripup', () => gripState[i] = false);
+      h.addEventListener('triggerdown', () => trigState[i] = true);
+      h.addEventListener('triggerup', () => trigState[i] = false);
+    });
+    this.last = this.hands.map(() => new THREE.Vector3());
+  },
+  tick(t, ms) {
+    const dt = Math.min(ms / 1000, 0.05) || 0.016;
+    const gor = this.el.components.gorilla;
+    this.hands.forEach((h, i) => {
+      const rig = h.rig;
+      if (!rig || !rig.fingers) return;
+      const p = h.object3D.position;
+      const speed = p.distanceTo(this.last[i]) / dt;
+      this.last[i].copy(p);
+      const touching = gor && gor.hands[i] && gor.hands[i].anchor;
+      const fist = gripState[i];
+      rig.fingers.concat([rig.thumb]).forEach((f, k) => {
+        let target = touching ? 0 : fist ? 1.4 : 0.12;
+        if (k === 0 && !fist && trigState[i]) target = 1.1;
+        if (k === 4) target = touching ? 0.1 : fist ? 0.9 : 0.1;
+        target -= Math.min(speed * 0.05, 0.35);
+        f.vel += ((target - f.curl) * 140 - f.vel * 16) * dt;
+        f.curl += f.vel * dt;
+        f.base.object3D.rotation.x = -f.curl;
+        if (f.tip) f.tip.object3D.rotation.x = -f.curl * 0.8;
+      });
+    });
+  }
+});
+
+</script>
+
+<script>
+function TentSim(n, segs, seg, parent) {
+  this.n = n; this.segs = segs; this.seg = seg; this.col = '';
+  this.t = [];
+  for (let i = 0; i < n; i++) {
+    const pts = [], prev = [], cyl = [];
+    for (let k = 0; k <= segs; k++) { pts.push([0, 0, 0]); prev.push([0, 0, 0]); }
+    for (let k = 0; k < segs; k++)
+      cyl.push(make('a-cylinder', { class: 'skin', radius: 0.018, height: 1, color: colors[0], opacity: 0.8, transparent: true }, parent));
+    this.t.push({ pts, prev, cyl, ang: i * Math.PI * 2 / n, init: false });
+  }
+}
+TentSim.prototype.color = function (c) {
+  if (c === this.col) return;
+  this.col = c;
+  this.t.forEach(T => T.cyl.forEach(e => e.setAttribute('color', c)));
+};
+TentSim.prototype.remove = function () { this.t.forEach(T => T.cyl.forEach(e => e.remove())); };
+TentSim.prototype.update = function (root, dt) {
+  dt = Math.min(dt, 0.033) || 0.016;
+  const fl = cfg.floor + 0.012, S = this.segs;
+  this.t.forEach(T => {
+    const rx = root[0] + Math.cos(T.ang) * 0.1, ry = root[1], rz = root[2] + Math.sin(T.ang) * 0.1;
+    if (!T.init) {
+      for (let k = 0; k <= S; k++) { T.pts[k] = [rx, ry - k * this.seg, rz]; T.prev[k] = T.pts[k].slice(); }
+      T.init = true;
+    }
+    T.pts[0] = [rx, ry, rz];
+    for (let k = 1; k <= S; k++) {
+      const p = T.pts[k], q = T.prev[k];
+      const vx = (p[0] - q[0]) * 0.95, vy = (p[1] - q[1]) * 0.95, vz = (p[2] - q[2]) * 0.95;
+      q[0] = p[0]; q[1] = p[1]; q[2] = p[2];
+      p[0] += vx; p[1] += vy - 9 * dt * dt; p[2] += vz;
+    }
+    for (let it = 0; it < 4; it++) {
+      for (let k = 1; k <= S; k++) {
+        const a = T.pts[k - 1], b = T.pts[k];
+        const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+        const d = Math.hypot(dx, dy, dz) || 0.0001, f = (d - this.seg) / d;
+        if (k === 1) { b[0] -= dx * f; b[1] -= dy * f; b[2] -= dz * f; }
+        else {
+          a[0] += dx * f * 0.5; a[1] += dy * f * 0.5; a[2] += dz * f * 0.5;
+          b[0] -= dx * f * 0.5; b[1] -= dy * f * 0.5; b[2] -= dz * f * 0.5;
+        }
+      }
+      for (let k = 1; k <= S; k++) if (T.pts[k][1] < fl) T.pts[k][1] = fl;
+    }
+    for (let k = 1; k <= S; k++) {
+      const p = T.pts[k], q = T.prev[k];
+      if (p[1] <= fl + 0.001) { q[0] += (p[0] - q[0]) * 0.35; q[2] += (p[2] - q[2]) * 0.35; }
+    }
+    for (let k = 0; k < S; k++) {
+      limb(T.cyl[k], T.pts[k], T.pts[k + 1]);
+      T.cyl[k].object3D.scale.x = T.cyl[k].object3D.scale.z = 1 - (k / S) * 0.6;
+    }
+  });
+};
+AFRAME.registerComponent('tentsim', {
+  init() { this.local = null; },
+  tick(t, ms) {
+    const g = document.querySelector('[gorilla]');
+    if (!g || !panel) return;
+    const dt = ms / 1000, scene = document.querySelector('a-scene');
+    if (!this.local) this.local = new TentSim(6, 7, 0.12, scene);
+    const rig = g.object3D.position, cam = g.querySelector('a-camera').object3D;
+    this.local.update([rig.x + cam.position.x, rig.y + cam.position.y - 0.5, rig.z + cam.position.z], dt);
+    this.local.color(me.it ? '#ff2a2a' : colors[acct.color]);
+    for (const id in others) {
+      const o = others[id];
+      if (!o.chestPos) continue;
+      if (!o.sim) { o.sim = new TentSim(5, 6, 0.1, scene); o.tents.forEach(e => e.setAttribute('visible', false)); }
+      o.sim.update(o.chestPos, dt);
+      o.sim.color(o.key === 'it' ? '#ff2a2a' : colors[typeof o.key === 'number' ? o.key : 0]);
+    }
+  }
+});
+
+</script>
+
+<script>
+AFRAME.registerComponent('cheese2', {
+  init() {
+    this.hands = [...this.el.querySelectorAll('.hand')];
+    this.cam = this.el.querySelector('a-camera').object3D;
+    const mk = (tag, a) => make(tag, Object.assign({ visible: false }, a), this.el);
+    this.strands = [0, 1, 2, 3].map(() => Array.from({ length: 9 }, () => mk('a-sphere', { radius: 0.012, color: '#ffd84d' })));
+    this.core = mk('a-cylinder', { radius: 0.03, height: 1, color: '#ffd84d' });
+    this.rind = mk('a-cylinder', { radius: 0.065, height: 1, color: '#ffe680', opacity: 0.4, transparent: true });
+    this.blobs = Array.from({ length: 10 }, (_, i) => mk('a-sphere', { radius: 0.035, color: i % 2 ? '#ffd84d' : '#ffc21a' }));
+    this.holes = Array.from({ length: 6 }, () => mk('a-sphere', { radius: 0.012, color: '#c98a00' }));
+    this.drips = Array.from({ length: 3 }, () => mk('a-sphere', { radius: 0.015, color: '#ffd84d' }));
+    this.pull = false; this.snapped = false; this.snapAt = 0; this.cc = 0;
+  },
+  showAll(on) {
+    [this.core, this.rind, ...this.blobs, ...this.holes, ...this.drips, ...this.strands.flat()]
+      .forEach(e => e.setAttribute('visible', on));
+  },
+  tick(t) {
+    const both = gripState[0] && gripState[1];
+    const hl = this.hands[0].object3D.position, hr = this.hands[1].object3D.position;
+    const L = hl.distanceTo(hr);
+    const was = this.pull;
+    if (!this.pull && both && L < 0.35) this.pull = true;
+    if (this.pull && !both) this.pull = false;
+    me.ch = this.pull;
+    const arms = this.el.components.myarms;
+    if (this.pull !== was) {
+      this.showAll(this.pull);
+      this.snapped = false;
+      if (arms) {
+        arms.arms[0].skin.setAttribute('visible', !this.pull);
+        arms.arms[0].bone.setAttribute('visible', !this.pull && xray);
+      }
+      if (!this.pull) paint(this.el, colors[acct.color]);
+    }
+    if (!this.pull) return;
+
+    const p = this.cam.position, yaw = this.cam.rotation.y;
+    const c = Math.cos(yaw) * 0.2, s = Math.sin(yaw) * 0.2;
+    const sh = [p.x - c, p.y - 0.25, p.z + s], A = hl.toArray(), B = hr.toArray();
+    const armLen = Math.hypot(A[0] - sh[0], A[1] - sh[1], A[2] - sh[2]);
+    limb(this.core, sh, A);
+    limb(this.rind, sh, A);
+    const thin = Math.max(0.3, 1.3 - armLen * 0.7);
+    this.core.object3D.scale.x = this.core.object3D.scale.z = thin;
+    this.rind.object3D.scale.x = this.rind.object3D.scale.z = thin;
+    this.blobs.forEach((b, i) => {
+      const u = (i + 0.5) / this.blobs.length;
+      b.object3D.position.set(
+        sh[0] + (A[0] - sh[0]) * u + Math.sin(t / 250 + i * 2) * 0.045,
+        sh[1] + (A[1] - sh[1]) * u + Math.cos(t / 300 + i * 3) * 0.045,
+        sh[2] + (A[2] - sh[2]) * u);
+      b.object3D.scale.setScalar((0.7 + 0.5 * Math.abs(Math.sin(t / 400 + i))) * thin);
+    });
+    this.holes.forEach((h, i) => {
+      const u = (i + 0.7) / (this.holes.length + 0.4);
+      h.object3D.position.set(sh[0] + (A[0] - sh[0]) * u + 0.05, sh[1] + (A[1] - sh[1]) * u + 0.02, sh[2] + (A[2] - sh[2]) * u);
+    });
+    if (t > this.cc) {
+      this.cc = t + 120;
+      const rg = this.hands[0].rig;
+      if (rg) rg.querySelectorAll('.skin').forEach(e => e.setAttribute('color', '#ffd84d'));
+    }
+    if (L > 1.15 && !this.snapped) {
+      this.snapped = true; this.snapAt = t;
+      this.strands.flat().forEach(e => e.setAttribute('visible', false));
+    }
+    if (this.snapped && L < 0.8 && t > this.snapAt + 600) {
+      this.snapped = false;
+      this.strands.flat().forEach(e => e.setAttribute('visible', true));
+    }
+    if (!this.snapped) {
+      const thick = Math.max(0.004, 0.022 - L * 0.014) / 0.012;
+      this.strands.forEach((row, si) => {
+        const off = (si - 1.5) * 0.012;
+        row.forEach((bd, k) => {
+          const u = k / (row.length - 1);
+          const sag = 0.12 * Math.sin(Math.PI * u) / (0.5 + L);
+          bd.object3D.position.set(
+            A[0] + (B[0] - A[0]) * u + off,
+            A[1] + (B[1] - A[1]) * u - sag - Math.abs(off) * 0.5,
+            A[2] + (B[2] - A[2]) * u + Math.sin(t / 220 + k + si) * 0.004);
+          bd.object3D.scale.setScalar(thick * (0.7 + 0.6 * Math.abs(2 * u - 1)));
+        });
+      });
+    }
+    const mid = [(sh[0] + A[0]) / 2, (sh[1] + A[1]) / 2, (sh[2] + A[2]) / 2];
+    this.drips.forEach((d, n) => {
+      const ph = (t / 900 + n / 3) % 1;
+      d.object3D.position.set(mid[0] + (n - 1) * 0.02, mid[1] - 0.05 - ph * 0.5, mid[2]);
+      d.object3D.scale.setScalar(Math.max(0.1, 1 - ph));
+    });
+  }
+});
+setTimeout(() => {
+  const g = document.querySelector('[gorilla]');
+  g.setAttribute('fingers', '');
+  g.setAttribute('cheese2', '');
+  document.querySelector('a-scene').setAttribute('tentsim', '');
+}, 1800);
+
+</script>
+
+<script>
+let detail = true;
+const grass = [];
+function deco(tag, a) { a.class = (a.class ? a.class + ' ' : '') + 'deco'; return make(tag, a); }
+
+function newJungle() {
+  for (let i = solids.length - 1; i >= 0; i--) {
+    const s = solids[i];
+    if (s !== ground && s.min[0] < 100) { s.el.remove(); solids.splice(i, 1); }
+  }
+  const r = jr(777);
+  const EX = [[0,0,8],[-6,-16,9],[16,-14,9],[-34,30,9],[40,40,9],[8,-8,5],[-34,-8,13],[-14,8,7],
+              [-30,-31,13],[30,-34,10],[46,-4,9],[0,38,15],[-6,10,4],[-12,24,4],[10,26,4],[28,12,4]];
+  const free = (x, z) => Math.abs(x - 34) > 4.5 && EX.every(([a, b, c]) => Math.hypot(x - a, z - b) > c);
+
+  [[0,-50,100,1],[0,50,100,1],[-50,0,1,100],[50,0,1,100]].forEach(([x, z, w, d]) => block(x, 8, z, w, 16, d, '#3d5a3d'));
+
+  const giant = (x, z) => {
+    block(x, 8, z, 2.4, 16, 2.4, '#6e4a2a');
+    block(x, 16.5, z, 10, 1, 10, '#2e7d32');
+    block(x, 18, z, 7, 1, 7, '#43a047');
+    block(x, 19.5, z, 4, 1, 4, '#66bb6a');
+    for (let i = 0; i < 9; i++) {
+      const a = i * 0.9;
+      block(x + Math.cos(a) * 4.2, 1.5 + i * 1.8, z + Math.sin(a) * 4.2, 2.5, 0.4, 2.5, '#a1887f');
+    }
+  };
+  giant(16, -14); giant(-34, 30); giant(40, 40);
+
+  for (let i = 0; i < 6; i++) block(-6, 0.5 + i * 0.25, -6 - i * 1.3, 2, 0.5 + i * 0.5, 1.2, '#a1887f');
+  block(-6, 3.4, -16, 6, 0.4, 5, '#c69c6d');
+  [[-8.8,-18.3],[-3.2,-18.3],[-8.8,-13.7],[-3.2,-13.7]].forEach(([x, z]) => block(x, 4.4, z, 0.3, 1.6, 0.3, '#6e4a2a'));
+  block(-6, 5.4, -16, 7, 0.3, 6, '#7b3f2a');
+
+  block(8, 2.5, -8, 5, 5, 0.6, '#ff8a65');
+  block(8, 5.3, -8, 5, 0.6, 3, '#ffab91');
+
+  [[18,1.6],[13,3.6],[8,5.6],[4,7.6]].forEach(([w, y], i) => block(-34, y, -8, w, 2, w, i % 2 ? '#8d8d8d' : '#757575'));
+
+  deco('a-cylinder', { position: '-14 0.63 8', radius: 5, height: 0.03, color: '#3aa0ff', opacity: 0.8, transparent: true });
+  for (let i = 0; i < 5; i++) block(-18 + i * 2, 0.75, 8 + Math.sin(i * 1.3) * 1.5, 1.2, 0.3, 1.2, '#8d8d8d');
+
+  deco('a-box', { position: '34 0.62 0', width: 5, height: 0.04, depth: 100, color: '#3aa0ff', opacity: 0.8, transparent: true });
+  [-12, 22].forEach(z => {
+    block(34, 0.8, z, 8, 0.4, 2.2, '#8d6e63');
+    [-1, 1].forEach(sd => deco('a-box', { position: `34 1.4 ${z + sd}`, width: 8, height: 0.08, depth: 0.08, color: '#6d4c41' }));
+  });
+
+  block(46, 6, -4, 8, 12, 8, '#757575');
+  deco('a-box', { position: '41.95 6 -4', width: 0.2, height: 12, depth: 3, color: '#5ec8ff', opacity: 0.6, transparent: true });
+  deco('a-cylinder', { position: '39 0.63 -4', radius: 3, height: 0.03, color: '#3aa0ff', opacity: 0.8, transparent: true });
+  for (let i = 0; i < 8; i++) {
+    const z = -4 + (r() - 0.5) * 2.4;
+    deco('a-sphere', { position: `41.7 ${1 + i * 1.4} ${z}`, radius: 0.12, color: '#ffffff', opacity: 0.7, transparent: true,
+      animation: `property: position; to: 41.4 0.7 ${z}; dur: ${1500 + i * 180}; loop: true; easing: linear` });
+  }
+
+  [[-30,-34],[-22,-36],[-38,-28],[-24,-26]].forEach(([x, z], i) => {
+    block(x, 1.6, z, 3.4, 2, 3.4, '#a9744f');
+    block(x, 2.8, z, 4, 0.3, 4, '#7b3f2a');
+    deco('a-cone', { position: `${x} 3.65 ${z}`, 'radius-bottom': 2.8, 'radius-top': 0, height: 1.4, 'segments-radial': 4, rotation: '0 45 0', color: '#8d3b2a' });
+    deco('a-box', { position: `${x} 1.2 ${z + 1.71}`, width: 0.8, height: 1.2, depth: 0.04, color: '#3e2723' });
+  });
+
+  [-12, 12].forEach(x => {
+    block(x, 5, 38, 1.2, 10, 1.2, '#6e4a2a');
+    block(x, 10, 38, 4, 0.4, 4, '#a1887f');
+  });
+  for (let i = 0; i < 18; i++) block(-8.5 + i * 1.0, 10, 38, 0.9, 0.15, 1.8, '#8d6e63');
+  [-0.9, 0.9].forEach(zz => deco('a-box', { position: `0 11 ${38 + zz}`, width: 24, height: 0.05, depth: 0.05, color: '#d7ccc8' }));
+
+  [[-4,0],[4,0],[-4,6],[4,6],[0,-4],[0,10]].forEach(([dx, dz], i) => block(30 + dx, 3.1, -34 + dz, 1.2, 5 + (i % 2) * 2, 1.2, '#9e9e9e'));
+  block(30, 6.0, -34, 9, 0.8, 1.2, '#8d8d8d');
+  block(30, 6.0, -28, 9, 0.8, 1.2, '#8d8d8d');
+  block(30, 1.1, -31, 3, 1, 3, '#757575');
+
+  for (let n = 0, p = 0; n < 150 && p < 12; n++) {
+    const x = (r() - 0.5) * 90, z = (r() - 0.5) * 90;
+    if (!free(x, z)) continue;
+    const w = 2 + r() * 2.5, h = 1.2 + r() * 2;
+    block(x, 0.6 + h / 2, z, w, h, w * 0.8, '#8d8d8d');
+    p++;
+  }
+
+  for (let n = 0, p = 0; n < 300 && p < 30; n++) {
+    const x = (r() - 0.5) * 92, z = (r() - 0.5) * 92;
+    if (!free(x, z)) continue;
+    const h = 8 + Math.floor(r() * 7);
+    block(x, h / 2, z, 1, h, 1, '#6e4a2a');
+    block(x, h + 0.3, z, 4.5, 0.7, 4.5, p % 2 ? '#2e7d32' : '#43a047');
+    p++;
+  }
+
+  [[-12,24],[10,26],[28,12]].forEach(([x, z]) => {
+    block(x, 2.6, z, 1.2, 4, 1.2, '#f5f0e1');
+    block(x, 4.8, z, 5, 0.6, 5, '#e53935');
+  });
+
+  for (let n = 0; n < 400 && grass.length < 40; n++) {
+    const x = (r() - 0.5) * 90, z = (r() - 0.5) * 90;
+    if (!free(x, z)) continue;
+    grass.push(deco('a-cone', { position: `${x} 0.85 ${z}`, 'radius-bottom': 0.06, 'radius-top': 0, height: 0.5, color: '#4caf50' }));
+  }
+  for (let n = 0, p = 0; n < 300 && p < 16; n++) {
+    const x = (r() - 0.5) * 90, z = (r() - 0.5) * 90;
+    if (!free(x, z)) continue;
+    deco('a-sphere', { position: `${x} 0.68 ${z}`, radius: 0.06, color: ['#ff6b6b', '#ffd93d', '#ff9ff3', '#ffffff'][p % 4] });
+    p++;
+  }
+  for (let n = 0, p = 0; n < 300 && p < 16; n++) {
+    const x = (r() - 0.5) * 90, z = (r() - 0.5) * 90;
+    if (!free(x, z) || Math.hypot(x, z) < 6) continue;
+    deco('a-cylinder', { position: `${x} 0.85 ${z}`, radius: 0.08, height: 0.5, color: '#f5f0e1' });
+    deco('a-sphere', { position: `${x} 1.1 ${z}`, radius: 0.28, scale: '1 0.5 1', color: p % 2 ? '#e53935' : '#ab47bc' });
+    p++;
+  }
+
+  for (let i = 0; i < 10; i++) {
+    const t = i / 9, x = 2 - t * 30, z = -5 - t * 26;
+    deco('a-box', { position: `${x} 0.62 ${z}`, width: 0.9, height: 0.04, depth: 0.9, color: '#9e9e9e', rotation: `0 ${Math.floor(r() * 90)} 0` });
+    if (i % 2 === 0) {
+      deco('a-cylinder', { position: `${x + 1.5} 1.4 ${z}`, radius: 0.04, height: 1.6, color: '#4e342e' });
+      deco('a-sphere', { position: `${x + 1.5} 2.3 ${z}`, radius: 0.12, material: 'shader: flat; color: #ffcc66' });
+    }
+  }
+
+  [0, 60, 120].forEach(a => deco('a-cylinder', { position: '-6 0.7 10', radius: 0.06, height: 0.7, rotation: `90 ${a} 0`, color: '#5d4037' }));
+  [['#ff7a00', 0.5, 0.18], ['#ffd000', 0.35, 0.11]].forEach(([c, h, rd], i) =>
+    deco('a-cone', { position: `-6 ${0.7 + h / 2} 10`, 'radius-bottom': rd, 'radius-top': 0, height: h,
+      material: `shader: flat; color: ${c}`,
+      animation: `property: scale; from: 1 0.8 1; to: 1.2 1.3 1.2; dir: alternate; dur: ${300 + i * 120}; loop: true` }));
+
+  for (let i = 0; i < 8; i++) {
+    const x = (r() - 0.5) * 70, z = (r() - 0.5) * 70, y = 1.2 + r() * 1.5;
+    deco('a-box', { position: `${x} ${y} ${z}`, width: 0.08, height: 0.01, depth: 0.05, color: ['#ff9f43', '#54a0ff', '#ff6b81'][i % 3],
+      animation__a: `property: position; to: ${x + 3} ${y + 0.5} ${z - 2}; dir: alternate; dur: ${4000 + Math.floor(r() * 3000)}; loop: true; easing: easeInOutSine`,
+      animation__b: 'property: scale; to: 0.2 1 1; dir: alternate; dur: 220; loop: true' });
+  }
+
+  for (let i = 0; i < 20; i++) {
+    const x = (r() - 0.5) * 88, z = (r() - 0.5) * 88, y = 1 + r() * 6;
+    make('a-sphere', { class: 'fly deco', position: `${x} ${y} ${z}`, radius: 0.05, material: 'shader: flat; color: #ffff99',
+      animation: `property: position; to: ${x + 1} ${y + 0.8} ${z - 1}; dir: alternate; dur: ${1800 + Math.floor(r() * 2500)}; loop: true; easing: easeInOutSine` });
+  }
+
+  make('a-sphere', { position: '60 45 -90', radius: 7, material: 'shader: flat; color: #fff1a8' });
+  for (let i = 0; i < 8; i++) {
+    const x = (r() - 0.5) * 140, z = (r() - 0.5) * 140, y = 28 + r() * 8;
+    make('a-box', { position: `${x} ${y} ${z}`, width: 9 + r() * 6, height: 1.6, depth: 5 + r() * 4, color: '#ffffff', opacity: 0.85, transparent: true,
+      animation: `property: position; to: ${x + 25} ${y} ${z}; dir: alternate; dur: 60000; loop: true; easing: linear` });
+  }
+}
+setInterval(() => {
+  const now = performance.now();
+  grass.forEach((g, i) => { g.object3D.rotation.z = Math.sin(now / 700 + i) * 0.12; });
+}, 100);
+
+</script>
+</body>
 </html>
