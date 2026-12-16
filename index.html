@@ -311,7 +311,7 @@ AFRAME.registerComponent('gorilla', {
       }
     }
     if (peer && peer.id) {
-      const m = { id: peer.id, c: acct.color, it: me.it, o: acct.outfit | 0, ch: me.ch ? 1 : 0, yaw: cam.rotation.y,
+      const m = { id: peer.id, c: acct.color, it: me.it, o: acct.outfit | 0, ch: me.ch ? 1 : 0, hd: me.hd ? 1 : 0, hp: me.hp || null, yaw: cam.rotation.y,
         h: head.toArray(), l: hl.toArray(), r: hr.toArray() };
       links.forEach(c => { if (c.open) c.send(m); });
     }
@@ -892,6 +892,18 @@ show = function (m) {
   if (o.outfit === undefined || o.outfit !== (m.o | 0)) { o.outfit = m.o | 0; outfitMake(o.head, o.outfit); }
   if (m.ch) { o.armL.setAttribute('color', '#ffd84d'); paint(o.handL, '#ffd84d'); o.chOn = true; }
   else if (o.chOn) { o.chOn = false; o.key = ''; }
+  if (m.hd && m.hp) {
+    if (!o.propEl) {
+      o.propEl = make('a-entity', {}, document.querySelector('a-scene'));
+      makeHand(o.propEl);
+      paint(o.propEl, '#ffd84d');
+    }
+    o.propEl.object3D.position.fromArray(m.hp);
+    o.handL.setAttribute('visible', false);
+  } else if (o.propEl) {
+    o.propEl.remove(); o.propEl = null;
+    o.handL.setAttribute('visible', true);
+  }
 };
 const dropBase = drop;
 drop = function (id) {
@@ -1048,31 +1060,68 @@ AFRAME.registerComponent('cheese2', {
     this.blobs = Array.from({ length: 10 }, (_, i) => mk('a-sphere', { radius: 0.035, color: i % 2 ? '#ffd84d' : '#ffc21a' }));
     this.holes = Array.from({ length: 6 }, () => mk('a-sphere', { radius: 0.012, color: '#c98a00' }));
     this.drips = Array.from({ length: 3 }, () => mk('a-sphere', { radius: 0.015, color: '#ffd84d' }));
-    this.pull = false; this.snapped = false; this.snapAt = 0; this.cc = 0;
+    this.st = 'normal'; this.cc = 0; this.lastA = null; this.pw = 0;
+    window.fixHand = () => this.reattach();
   },
-  showAll(on) {
-    [this.core, this.rind, ...this.blobs, ...this.holes, ...this.drips, ...this.strands.flat()]
-      .forEach(e => e.setAttribute('visible', on));
+  armVis(on) {
+    [this.core, this.rind, ...this.blobs, ...this.holes, ...this.drips].forEach(e => e.setAttribute('visible', on));
   },
-  tick(t) {
-    const both = gripState[0] && gripState[1];
+  strandVis(on) { this.strands.flat().forEach(e => e.setAttribute('visible', on)); },
+  leftArm(show) {
+    const arms = this.el.components.myarms;
+    if (!arms) return;
+    arms.arms[0].skin.setAttribute('visible', show);
+    arms.arms[0].bone.setAttribute('visible', show && xray);
+  },
+  detach(Aw, vel) {
+    const scene = document.querySelector('a-scene');
+    this.holder = make('a-entity', {}, scene);
+    makeHand(this.holder);
+    paint(this.holder, '#ffd84d');
+    this.puddle = make('a-cylinder', { radius: 0.02, height: 0.01, color: '#ffd84d' }, scene);
+    this.link = Array.from({ length: 6 }, () => make('a-sphere', { radius: 0.012, color: '#ffd84d' }, scene));
+    this.pos = new THREE.Vector3().fromArray(Aw);
+    this.vel = new THREE.Vector3().fromArray(vel);
+    this.carried = false; this.pw = 0; this.regrip = false;
+    const rg = this.hands[0].rig;
+    if (rg) rg.setAttribute('visible', false);
+    this.strandVis(false);
+    this.st = 'off';
+    me.hd = true;
+    state = 'Your hand came off! Grab it with your right grip';
+  },
+  reattach() {
+    if (this.st !== 'off') return;
+    this.holder.remove(); this.puddle.remove(); this.link.forEach(e => e.remove());
+    const rg = this.hands[0].rig;
+    if (rg) rg.setAttribute('visible', true);
+    this.armVis(false);
+    this.leftArm(true);
+    paint(this.el, colors[acct.color]);
+    this.st = 'normal';
+    me.hd = false; me.ch = false; me.hp = null;
+    if (typeof beep === 'function') beep();
+    state = 'Hand back on!';
+  },
+  tick(t, ms) {
+    const dt = Math.min(ms / 1000, 0.05) || 0.016;
+    const rigp = this.el.object3D.position;
     const hl = this.hands[0].object3D.position, hr = this.hands[1].object3D.position;
     const L = hl.distanceTo(hr);
-    const was = this.pull;
-    if (!this.pull && both && L < 0.35) this.pull = true;
-    if (this.pull && !both) this.pull = false;
-    me.ch = this.pull;
-    const arms = this.el.components.myarms;
-    if (this.pull !== was) {
-      this.showAll(this.pull);
-      this.snapped = false;
-      if (arms) {
-        arms.arms[0].skin.setAttribute('visible', !this.pull);
-        arms.arms[0].bone.setAttribute('visible', !this.pull && xray);
-      }
-      if (!this.pull) paint(this.el, colors[acct.color]);
+    const both = gripState[0] && gripState[1];
+    const Aw = [rigp.x + hl.x, rigp.y + hl.y, rigp.z + hl.z];
+
+    if (this.st === 'normal' && both && L < 0.35) {
+      this.st = 'pull';
+      this.armVis(true); this.strandVis(true); this.leftArm(false);
     }
-    if (!this.pull) return;
+    if (this.st === 'pull' && !both) {
+      this.st = 'normal';
+      this.armVis(false); this.strandVis(false); this.leftArm(true);
+      paint(this.el, colors[acct.color]);
+    }
+    me.ch = this.st !== 'normal';
+    if (this.st === 'normal') { this.lastA = Aw; return; }
 
     const p = this.cam.position, yaw = this.cam.rotation.y;
     const c = Math.cos(yaw) * 0.2, s = Math.sin(yaw) * 0.2;
@@ -1095,42 +1144,85 @@ AFRAME.registerComponent('cheese2', {
       const u = (i + 0.7) / (this.holes.length + 0.4);
       h.object3D.position.set(sh[0] + (A[0] - sh[0]) * u + 0.05, sh[1] + (A[1] - sh[1]) * u + 0.02, sh[2] + (A[2] - sh[2]) * u);
     });
-    if (t > this.cc) {
-      this.cc = t + 120;
-      const rg = this.hands[0].rig;
-      if (rg) rg.querySelectorAll('.skin').forEach(e => e.setAttribute('color', '#ffd84d'));
-    }
-    if (L > 1.15 && !this.snapped) {
-      this.snapped = true; this.snapAt = t;
-      this.strands.flat().forEach(e => e.setAttribute('visible', false));
-    }
-    if (this.snapped && L < 0.8 && t > this.snapAt + 600) {
-      this.snapped = false;
-      this.strands.flat().forEach(e => e.setAttribute('visible', true));
-    }
-    if (!this.snapped) {
-      const thick = Math.max(0.004, 0.022 - L * 0.014) / 0.012;
-      this.strands.forEach((row, si) => {
-        const off = (si - 1.5) * 0.012;
-        row.forEach((bd, k) => {
-          const u = k / (row.length - 1);
-          const sag = 0.12 * Math.sin(Math.PI * u) / (0.5 + L);
-          bd.object3D.position.set(
-            A[0] + (B[0] - A[0]) * u + off,
-            A[1] + (B[1] - A[1]) * u - sag - Math.abs(off) * 0.5,
-            A[2] + (B[2] - A[2]) * u + Math.sin(t / 220 + k + si) * 0.004);
-          bd.object3D.scale.setScalar(thick * (0.7 + 0.6 * Math.abs(2 * u - 1)));
-        });
-      });
-    }
     const mid = [(sh[0] + A[0]) / 2, (sh[1] + A[1]) / 2, (sh[2] + A[2]) / 2];
     this.drips.forEach((d, n) => {
       const ph = (t / 900 + n / 3) % 1;
       d.object3D.position.set(mid[0] + (n - 1) * 0.02, mid[1] - 0.05 - ph * 0.5, mid[2]);
       d.object3D.scale.setScalar(Math.max(0.1, 1 - ph));
     });
+
+    if (this.st === 'pull') {
+      if (t > this.cc) {
+        this.cc = t + 120;
+        const rg = this.hands[0].rig;
+        if (rg) rg.querySelectorAll('.skin').forEach(e => e.setAttribute('color', '#ffd84d'));
+      }
+      if (L > 1.15) {
+        const v = this.lastA ? [(Aw[0] - this.lastA[0]) / dt, (Aw[1] - this.lastA[1]) / dt, (Aw[2] - this.lastA[2]) / dt] : [0, 0, 0];
+        const vl = Math.hypot(v[0], v[1], v[2]) || 1, k = Math.min(1, 3 / vl);
+        this.detach(Aw, [v[0] * k, v[1] * k, v[2] * k]);
+      } else {
+        const thick = Math.max(0.004, 0.022 - L * 0.014) / 0.012;
+        this.strands.forEach((row, si) => {
+          const off = (si - 1.5) * 0.012;
+          row.forEach((bd, k) => {
+            const u = k / (row.length - 1);
+            const sag = 0.12 * Math.sin(Math.PI * u) / (0.5 + L);
+            bd.object3D.position.set(
+              A[0] + (B[0] - A[0]) * u + off,
+              A[1] + (B[1] - A[1]) * u - sag - Math.abs(off) * 0.5,
+              A[2] + (B[2] - A[2]) * u + Math.sin(t / 220 + k + si) * 0.004);
+            bd.object3D.scale.setScalar(thick * (0.7 + 0.6 * Math.abs(2 * u - 1)));
+          });
+        });
+      }
+    }
+    if (this.st === 'off') {
+      const floor = cfg.floor + 0.05;
+      const rw = [rigp.x + hr.x, rigp.y + hr.y, rigp.z + hr.z];
+      const rd = Math.hypot(this.pos.x - rw[0], this.pos.y - rw[1], this.pos.z - rw[2]);
+      if (!this.carried && gripState[1] && rd < 0.22) this.carried = true;
+      if (this.carried && !gripState[1]) this.carried = false;
+      if (this.carried) {
+        this.vel.set((rw[0] - this.pos.x) / dt, (rw[1] - this.pos.y) / dt, (rw[2] - this.pos.z) / dt).clampLength(0, 6);
+        this.pos.set(rw[0], rw[1], rw[2]);
+      } else {
+        this.vel.y -= 9 * dt;
+        this.pos.addScaledVector(this.vel, dt);
+        if (this.pos.y < floor) {
+          this.pos.y = floor;
+          this.vel.y = Math.abs(this.vel.y) > 0.6 ? -this.vel.y * 0.3 : 0;
+          this.vel.x *= 0.85; this.vel.z *= 0.85;
+        }
+      }
+      this.holder.object3D.position.copy(this.pos);
+      me.hp = this.pos.toArray();
+      const resting = !this.carried && this.pos.y <= floor + 0.01;
+      this.pw = resting ? Math.min(1, this.pw + dt * 0.5) : this.pw;
+      this.puddle.object3D.position.set(this.pos.x, cfg.floor + 0.006, this.pos.z);
+      this.puddle.object3D.scale.set(1 + 5 * this.pw, 1, 1 + 5 * this.pw);
+      const dd = Math.hypot(this.pos.x - Aw[0], this.pos.y - Aw[1], this.pos.z - Aw[2]);
+      this.link.forEach((b, k) => {
+        const u = k / 5;
+        b.object3D.visible = dd < 3;
+        b.object3D.position.set(
+          Aw[0] + (this.pos.x - Aw[0]) * u,
+          Aw[1] + (this.pos.y - Aw[1]) * u - 0.1 * Math.sin(Math.PI * u) / (0.5 + dd),
+          Aw[2] + (this.pos.z - Aw[2]) * u);
+        b.object3D.scale.setScalar(Math.max(0.3, 1.2 - dd * 0.4));
+      });
+      if (!gripState[0]) this.regrip = true;
+      if (dd < 0.25 && gripState[0] && this.regrip) this.reattach();
+    }
+    this.lastA = Aw;
   }
 });
+ACTIONS.ME.push(['FIX HAND', () => { if (window.fixHand) window.fixHand(); }]);
+const dropBase2 = drop;
+drop = function (id) {
+  if (others[id] && others[id].propEl) others[id].propEl.remove();
+  dropBase2(id);
+};
 setTimeout(() => {
   const g = document.querySelector('[gorilla]');
   g.setAttribute('fingers', '');
