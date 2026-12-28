@@ -1,1394 +1,309 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Jelly Jungle</title>
-<script>
-window.onerror = (msg, src, line) => {
-  const d = document.createElement('div');
-  d.textContent = 'ERROR line ' + line + ': ' + msg;
-  d.style.cssText = 'position:fixed;bottom:0;left:0;z-index:99999;background:red;color:white;font-size:30px';
-  document.documentElement.appendChild(d);
-};
-</script>
-<script src="https://aframe.io/releases/1.7.0/aframe.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Arm Arena VR</title>
+<style>
+html,body{margin:0;height:100%;background:#0b1020;color:#fff;font-family:system-ui,sans-serif;overflow:hidden}
+canvas{width:100%;height:100%;display:block}
+#ui{position:fixed;left:0;right:0;bottom:0;padding:16px;text-align:center;background:#000a}
+button{font-size:22px;padding:14px 32px;border:0;border-radius:12px;background:#ffb000;color:#111;font-weight:700}
+button:disabled{background:#666;color:#ccc}
+</style>
 </head>
 <body>
+<canvas id="c"></canvas>
+<div id="ui"><button id="go" disabled>Checking for VR…</button>
+<p id="msg">Push the floor and walls with your hands to move. Right stick turns.</p></div>
 <script>
-const cfg = { speed: 6, jump: 1.2, floor: 0.6, server: 1, gravity: 2.5, mode: 'FREE' };
-const colors = ['#5ee0ff', '#c77dff', '#ff7ac8', '#7dffb0', '#ffd45e', '#ffffff'];
-const solids = [], buttons = [], audios = [];
-let panel, ground, peer, mic, pressed = 0, muted = false, state = 'Connecting...';
-let links = [], others = {}, calls = {};
-const me = { it: false, free: 0 };
-const UP = new THREE.Vector3(0, 1, 0);
+"use strict";
+// ---------- maths ----------
+const add=(a,b)=>[a[0]+b[0],a[1]+b[1],a[2]+b[2]], sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]],
+ mul=(a,s)=>[a[0]*s,a[1]*s,a[2]*s], dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2], len=a=>Math.hypot(a[0],a[1],a[2]),
+ clamp=(v,a,b)=>Math.max(a,Math.min(b,v)), unit=a=>{const l=len(a)||1;return mul(a,1/l)}, cap=(v,m)=>len(v)>m?mul(unit(v),m):v;
+const rotY=(v,t)=>[Math.cos(t)*v[0]+Math.sin(t)*v[2],v[1],-Math.sin(t)*v[0]+Math.cos(t)*v[2]];
 
-const store = {
-  load() { try { return JSON.parse(localStorage.getItem('jelly-account')); } catch (e) { return null; } },
-  save(a) { try { localStorage.setItem('jelly-account', JSON.stringify(a)); } catch (e) {} }
-};
-const newAccount = () => ({
-  name: 'Jelly' + Math.floor(Math.random() * 9000 + 1000),
-  code: Math.random().toString(36).slice(2, 8).toUpperCase(),
-  coins: 0, color: 0
-});
-let acct = store.load() || newAccount();
-store.save(acct);
+// ---------- world ----------
+const box=(x,y,z,w,h,d,col)=>({c:[x,y,z],h:[w/2,h/2,d/2],col});
+const STATIC=[
+ box(0,-.5,0,26,1,42,[.18,.55,.25]),
+ box(-13,3,0,1,8,42,[.25,.3,.55]), box(13,3,0,1,8,42,[.25,.3,.55]),
+ box(0,3,-21,26,8,1,[.3,.25,.55]), box(0,3,21,26,8,1,[.3,.25,.55]),
+ box(-8,.6,-6,2.4,1.2,2.4,[.75,.45,.2]), box(8,1,-6,2.4,2,2.4,[.75,.45,.2]),
+ box(-9,1.4,6,3,2.8,3,[.65,.38,.18]), box(9,.5,4,3,1,3,[.75,.45,.2]),
+ box(-7,1,-14,1.5,2,1.5,[.8,.5,.25]), box(7,.7,13,2,1.4,2,[.8,.5,.25])];
+const WHITE=[.95,.95,.95];
+const GOALS=[];
+for(const z of [-18.8,18.8]) GOALS.push(box(-2.6,1.3,z,.2,2.6,.2,WHITE),box(2.6,1.3,z,.2,2.6,.2,WHITE),box(0,2.7,z,5.4,.2,.2,WHITE));
+const HOOP={c:[0,2.3,-16],r:.45};
+const COURT=[box(0,2.9,-16.75,1.8,1.2,.15,WHITE),box(0,1.6,-17,.25,3.2,.25,[.5,.5,.55])];
+const BUTTONS=[["soccer",[3.2,.45,5.2],[.2,.8,.3]],["basketball",[3.2,.45,6.6],[1,.5,.1]],["monster",[3.2,.45,8],[.7,.2,.9]]];
+const BUTTON_BOXES=BUTTONS.map(b=>box(b[1][0],b[1][1],b[1][2],.45,.3,.45,b[2]));
 
-function make(tag, attrs, parent) {
-  const e = document.createElement(tag);
-  for (const k in attrs) e.setAttribute(k, attrs[k]);
-  (parent || document.querySelector('a-scene')).appendChild(e);
-  return e;
-}
-function block(x, y, z, w, h, d, color) {
-  const el = make('a-box', { position: `${x} ${y} ${z}`, width: w, height: h, depth: d, color });
-  const s = { el, min: [x-w/2, y-h/2, z-d/2], max: [x+w/2, y+h/2, z+d/2] };
-  solids.push(s);
-  return s;
-}
-function touch(p, r) {
-  const a = [p.x, p.y, p.z];
-  for (const s of solids) {
-    if (a.some((v, i) => v < s.min[i]-r || v > s.max[i]+r)) continue;
-    let best;
-    for (let i = 0; i < 3; i++)
-      for (const [face, sign] of [[s.min[i]-r, -1], [s.max[i]+r, 1]]) {
-        const d = Math.abs(a[i] - face);
-        if (!best || d < best.d) best = { d, i, face, sign, s };
-      }
-    return best;
-  }
-}
-function setFloor() {
-  ground.min[1] = cfg.floor - 6;
-  ground.max[1] = cfg.floor;
-  ground.el.object3D.position.y = cfg.floor - 3;
-}
-function setMode(m) {
-  cfg.mode = m;
-  ground.el.setAttribute('color', m === 'LAVA' ? '#ff4500' : '#3f8f3a');
-  me.it = false;
-}
-function buildMap() {
-  ground = block(0, -2.4, 0, 100, 6, 100, '#3f8f3a');
-  [[0,-30,60,1],[0,30,60,1],[-30,0,1,60],[30,0,1,60]].forEach(
-    ([x,z,w,d]) => block(x, 4, z, w, 8, d, '#6b6f76'));
-  for (let i = 0; i < 22; i++) {
-    const a = i*2.4, r = 8 + (i*7) % 19, h = 4 + i % 4;
-    const x = Math.cos(a)*r, z = Math.sin(a)*r;
-    block(x, h/2, z, 0.8, h, 0.8, '#6e4a2a');
-    block(x, h+0.4, z, 3, 0.8, 3, '#2e7d32');
-  }
-  for (let i = 0; i < 6; i++)
-    block(-6, 0.5+i*0.25, -6-i*1.3, 2, 0.5+i*0.5, 1.2, '#a1887f');
-  block(-6, 3.4, -16, 6, 0.4, 5, '#c69c6d');
-  block(8, 2, -8, 4, 4, 0.6, '#ff8a65');
-  block(12, 1, 6, 4, 2, 4, '#90a4ae');
-}
-function respawn() {
-  const rig = document.querySelector('[gorilla]').object3D.position;
-  rig.set(-6, 3.0, -16);
-  document.querySelector('[gorilla]').components.gorilla.reset();
-  state = 'Respawned';
-}
+// ---------- state ----------
+const S={mode:"soccer",off:[0,0,8],yaw:0,vel:[0,0,0],hist:[],planted:false,spawned:false,turnReady:true,
+ hands:[0,1].map(()=>({pos:null,anchor:null,n:null,target:[0,0,0],vel:[0,0,0],holding:false})),
+ ball:null,score:[0,0],pause:0,goalie:0,monster:null,time:0,best:0,msg:"",cool:0,head:[0,.6,8],events:[]};
+const solids=()=>STATIC.concat(S.mode==="soccer"?GOALS:S.mode==="basketball"?COURT:[],BUTTON_BOXES);
+const ballR=()=>S.mode==="basketball"?.2:.28;
+function newBall(){S.ball={p:S.mode==="basketball"?[0,1,2]:[0,1,0],v:[0,0,0],held:-1};}
+function setMode(m){S.mode=m;S.score=[0,0];S.pause=0;S.msg="";S.time=0;S.goalie=0;newBall();
+ if(m==="monster"){S.ball=null;S.monster={p:[0,1,-17],wait:4};}else S.monster=null;}
+setMode("soccer");
 
-function makeHand(parent) {
-  const h = make('a-entity', {}, parent);
-  parent.rig = h;
-  const skin = (w, hh, d, pos, rot, p) =>
-    make('a-box', { class: 'skin', width: w, height: hh, depth: d, color: colors[0], position: pos, rotation: rot || '0 0 0' }, p || h);
-  skin(0.08, 0.03, 0.09, '0 0 0');
-  h.fingers = [];
-  [-0.03, -0.01, 0.01, 0.03].forEach((x, i) => {
-    const len = [0.06, 0.07, 0.065, 0.05][i];
-    const base = make('a-entity', { position: `${x} 0 -0.045` }, h);
-    skin(0.016, 0.016, len, `0 0 ${-len / 2}`, null, base);
-    const tip = make('a-entity', { position: `0 0 ${-len}` }, base);
-    skin(0.014, 0.014, len * 0.6, `0 0 ${-len * 0.3}`, null, tip);
-    h.fingers.push({ base, tip, curl: 0, vel: 0 });
-  });
-  const tb = make('a-entity', { position: '0.04 0 -0.01', rotation: '0 40 0' }, h);
-  skin(0.018, 0.016, 0.05, '0 0 -0.025', null, tb);
-  h.thumb = { base: tb, curl: 0, vel: 0 };
-  return h;
-}
-function paint(root, color) {
-  root.querySelectorAll('.skin').forEach(e => e.setAttribute('color', color));
-}
-function limb(e, a, b) {
-  const A = new THREE.Vector3().fromArray(a), B = new THREE.Vector3().fromArray(b);
-  const d = B.clone().sub(A), len = d.length() || 0.01;
-  e.object3D.position.copy(A).addScaledVector(d, 0.5);
-  e.object3D.quaternion.setFromUnitVectors(UP, d.normalize());
-  e.object3D.scale.set(1, len, 1);
-}
+// push a sphere out of all boxes; returns the last surface normal touched, or null
+function collide(p,r,list){let n=null;
+ for(const b of list){const q=[0,1,2].map(i=>clamp(p[i],b.c[i]-b.h[i],b.c[i]+b.h[i]));
+  let d=sub(p,q),l=len(d);
+  if(l>=r)continue;
+  if(l>1e-6){const u=mul(d,1/l);for(let i=0;i<3;i++)p[i]=q[i]+u[i]*r;n=u;}
+  else{let a=0,best=1e9,s=1;for(let i=0;i<3;i++){const pen=b.h[i]-Math.abs(p[i]-b.c[i]);if(pen<best){best=pen;a=i;s=p[i]>=b.c[i]?1:-1;}}
+   p[a]=b.c[a]+s*(b.h[a]+r);n=[0,0,0];n[a]=s;}}
+ return n;}
 
-function jelly() {
-  const root = make('a-entity', {});
-  const head = make('a-entity', {}, root);
-  make('a-sphere', { class: 'skin', radius: 0.22, opacity: 0.65, transparent: true, color: colors[0] }, head);
-  make('a-sphere', { position: '-0.08 0.02 -0.19', radius: 0.03, color: '#000000' }, head);
-  make('a-sphere', { position: '0.08 0.02 -0.19', radius: 0.03, color: '#000000' }, head);
-  const chest = make('a-sphere', { class: 'skin', radius: 0.2, scale: '1 1.2 0.8', opacity: 0.8, transparent: true, color: colors[0] }, root);
-  const armL = make('a-cylinder', { class: 'skin', radius: 0.035, height: 1, color: colors[0] }, root);
-  const armR = make('a-cylinder', { class: 'skin', radius: 0.035, height: 1, color: colors[0] }, root);
-  const handL = makeHand(root), handR = makeHand(root);
-  const tents = [];
-  for (let i = 0; i < 6; i++)
-    tents.push(make('a-cylinder', { class: 'skin', radius: 0.02, height: 0.7, opacity: 0.7, transparent: true, color: colors[0] }, root));
-  return { root, head, chest, armL, armR, handL, handR, tents, key: '', seen: 0 };
+// input: {head:[x,y,z], hands:[{p,grip}|null x2], turn:number}  (all in headset space)
+function step(inp,dt){
+ const world=v=>add(rotY(v,S.yaw),S.off);
+ if(!S.spawned){S.off=[0,.6-inp.head[1],8];S.spawned=true;}
+ if(Math.abs(inp.turn)>.7&&S.turnReady){const before=world(inp.head);S.yaw-=Math.sign(inp.turn)*Math.PI/6;
+  S.off=add(S.off,sub(before,world(inp.head)));S.turnReady=false;S.hands.forEach(h=>{h.anchor=null;h.pos=null;});S.vel=rotY(S.vel,-Math.sign(inp.turn)*Math.PI/6);}
+ if(Math.abs(inp.turn)<.3)S.turnReady=true;
+ const list=solids(), start=S.off.slice();
+ S.vel[1]-=9.8*dt; S.off=add(S.off,mul(S.vel,dt));
+ let corr=[0,0,0],n=0;
+ S.hands.forEach((h,i)=>{const src=inp.hands[i];
+  if(!src){h.anchor=null;h.pos=null;h.holding=false;return;}
+  const t=world(src.p), prev=h.target; h.target=t;
+  h.vel=h.pos?add(mul(h.vel,.5),mul(sub(t,prev),.5/dt)):[0,0,0];
+  h.holding=!!src.grip;
+  if(h.anchor&&(dot(sub(t,h.anchor),h.n)>.015||len(sub(t,h.anchor))>1.1||(S.ball&&S.ball.held===i)))h.anchor=null;
+  if(!h.anchor){const from=h.pos||t.slice(),d=sub(t,from),k=Math.min(20,Math.ceil(len(d)/.05)||1);let p=from.slice();
+   for(let s=0;s<k;s++){p=add(p,mul(d,1/k));const nn=collide(p,.07,list);
+    if(nn){h.anchor=p.slice();h.n=nn;S.events.push(["touch",i,len(h.vel)]);break;}}
+   h.pos=p;}
+  if(h.anchor){h.pos=h.anchor.slice();corr=add(corr,sub(h.anchor,t));n++;}
+ });
+ if(n){const c=mul(corr,1/n);S.off=add(S.off,c);S.hands.forEach(h=>{h.target=add(h.target,c);});}
+ // body and head
+ for(const [dy,r] of [[-.35,.22],[0,.14]]){const c=add(world(inp.head),[0,dy,0]),before=c.slice(),nn=collide(c,r,list);
+  if(nn){S.off=add(S.off,sub(c,before));const into=dot(S.vel,nn);if(into<0)S.vel=sub(S.vel,mul(nn,into));
+   if(nn[1]>.7){S.vel[0]*=Math.max(0,1-8*dt);S.vel[2]*=Math.max(0,1-8*dt);}}}
+ if(n){S.hist.push(mul(sub(S.off,start),1/dt));if(S.hist.length>6)S.hist.shift();S.vel=[0,0,0];S.planted=true;}
+ else if(S.planted){const v=S.hist.reduce(add,[0,0,0]);S.vel=cap(mul(v,1.2/(S.hist.length||1)),7.5);S.hist=[];S.planted=false;}
+ S.head=world(inp.head);
+ if(S.head[1]<-3||Math.abs(S.head[0])>14||Math.abs(S.head[2])>22){S.spawned=false;S.vel=[0,0,0];}
+
+ S.cool=Math.max(0,S.cool-dt);
+ for(let i=0;i<3;i++)for(const h of S.hands)if(!S.cool&&h.pos&&len(sub(h.pos,BUTTONS[i][1]))<.42){S.cool=1.5;setMode(BUTTONS[i][0]);S.events.push(["button"]);}
+ if(S.ball)stepBall(dt,list);
+ if(S.monster)stepMonster(dt);
 }
-function drop(id) {
-  if (others[id]) others[id].root.remove();
-  if (calls[id]) calls[id].close();
-  delete others[id];
-  delete calls[id];
+function hitSphere(p,r,v,bounce){const b=S.ball,d=sub(b.p,p),l=len(d),m=r+ballR();if(l>=m)return false;
+ const u=l?mul(d,1/l):[0,1,0];b.p=add(p,mul(u,m));const rel=dot(sub(b.v,v),u);if(rel<0)b.v=sub(b.v,mul(u,(1+bounce)*rel));return true;}
+function stepBall(dt,list){const b=S.ball,R=ballR(),hoops=S.mode==="basketball";
+ if(S.pause>0){S.pause-=dt;if(S.pause<=0){S.msg="";newBall();}}
+ if(b.held>=0){const h=S.hands[b.held];
+  if(h.holding&&h.pos){b.p=h.target.slice();b.v=h.vel.slice();return;}
+  b.v=cap(add(mul(h.vel,1.25),S.vel),14);b.held=-1;}
+ else if(hoops)for(let i=0;i<2;i++){const h=S.hands[i];if(h.holding&&h.pos&&len(sub(h.target,b.p))<.45){b.held=i;S.events.push(["touch",i,2]);return;}}
+ const prevY=b.p[1];
+ for(let s=0;s<4;s++){const t=dt/4;b.v[1]-=(hoops?9:6)*t;b.p=add(b.p,mul(b.v,t));
+  const n=collide(b.p,R,list);
+  if(n){const vn=dot(b.v,n);if(vn<0){b.v=sub(b.v,mul(n,(hoops?1.75:1.65)*vn));b.v=mul(b.v,.995);if(vn<-1.5)S.events.push(["bounce",-vn]);}}
+  if(hoops){const dx=b.p[0]-HOOP.c[0],dz=b.p[2]-HOOP.c[2],l=Math.hypot(dx,dz);
+   if(l>.05)hitSphere([HOOP.c[0]+dx/l*HOOP.r,HOOP.c[1],HOOP.c[2]+dz/l*HOOP.r],.03,[0,0,0],.6);}}
+ S.hands.forEach((h,i)=>{if(h.pos&&hitSphere(h.target,.1,h.vel,.3)){b.v=cap(add(b.v,mul(h.vel,.35)),14);if(len(h.vel)>.8)S.events.push(["kick",i,len(h.vel)]);}});
+ hitSphere(S.head,.18,S.vel,.5);
+ b.v=mul(b.v,1-.25*dt);
+ if(S.mode==="soccer"){
+  const want=clamp(b.p[0],-2,2);S.goalie+=clamp(want-S.goalie,-1.6*dt,1.6*dt);
+  const q=[S.goalie,.6,-18],before=b.p.slice(),gn=collide(b.p,R,[box(q[0],q[1],q[2],1,1.2,.5)]);
+  if(gn&&len(sub(b.p,before))>0){b.v=add(mul(gn,4),[0,1.5,0]);S.events.push(["bounce",4]);}
+  if(S.pause<=0&&Math.abs(b.p[0])<2.5&&b.p[1]<2.6&&Math.abs(b.p[2])>18.9){const mine=b.p[2]<0;S.score[mine?0:1]++;S.msg=mine?"GOAL!":"OWN GOAL";S.pause=2;S.events.push(["score"]);}
+ }else if(S.pause<=0&&prevY>HOOP.c[1]&&b.p[1]<=HOOP.c[1]&&Math.hypot(b.p[0]-HOOP.c[0],b.p[2]-HOOP.c[2])<HOOP.r-.05){
+  S.score[0]+=2;S.msg="SWISH!";S.pause=2;S.events.push(["score"]);}
 }
-function show(m) {
-  if (!peer || m.id === peer.id || !m.h) return;
-  const o = others[m.id] || (others[m.id] = jelly());
-  o.seen = Date.now();
-  if (!o.armR.object3D) return;
-  const [x, y, z] = m.h, yaw = m.yaw, cy = y - 0.4;
-  const c = Math.cos(yaw) * 0.25, s = Math.sin(yaw) * 0.25;
-  o.head.object3D.position.set(x, y, z);
-  o.head.object3D.rotation.y = yaw;
-  o.chest.object3D.position.set(x, cy, z);
-  limb(o.armL, [x - c, cy + 0.12, z + s], m.l);
-  limb(o.armR, [x + c, cy + 0.12, z - s], m.r);
-  o.handL.object3D.position.fromArray(m.l);
-  o.handR.object3D.position.fromArray(m.r);
-  const now = Date.now();
-  o.tents.forEach((t, i) => {
-    t.object3D.position.set(x + Math.cos(i * 1.05) * 0.1, cy - 0.5, z + Math.sin(i * 1.05) * 0.1);
-    t.object3D.rotation.x = Math.sin(now / 300 + i) * 0.25;
-    t.object3D.rotation.z = Math.cos(now / 350 + i) * 0.25;
-  });
-  const key = m.it ? 'it' : m.c;
-  if (o.key !== key) {
-    o.key = key;
-    paint(o.root, m.it ? '#ff2a2a' : colors[m.c]);
-  }
+function stepMonster(dt){const m=S.monster;
+ if(m.wait>0){m.wait-=dt;if(S.pause<=0||m.wait<1)S.msg=m.wait>0?"RUN IN "+Math.ceil(m.wait):"";if(m.wait<=0){S.time=0;S.msg="";}return;}
+ S.time+=dt;const d=sub(S.head,m.p),speed=Math.min(3.6,1.5+S.time*.04);
+ m.p=add(m.p,mul(unit(d),speed*dt));m.p[1]=Math.max(.8,m.p[1]);
+ if(len(sub(S.head,m.p))<.9){S.best=Math.max(S.best,S.time);S.msg="CAUGHT! "+S.time.toFixed(0)+"s";S.pause=3;m.p=[0,1,S.head[2]>0?-17:17];m.wait=5;S.events.push(["caught"]);}
 }
 
-function answer(p) {
-  p.on('call', call => {
-    call.answer();
-    const a = new Audio();
-    a.muted = muted;
-    audios.push(a);
-    call.on('stream', s => { a.srcObject = s; a.play().catch(() => {}); });
-  });
+// ---------- drawing ----------
+const cv=document.getElementById("c"), gl=cv.getContext("webgl",{xrCompatible:true,antialias:true});
+function program(vs,fs){const p=gl.createProgram();for(const [t,s] of [[gl.VERTEX_SHADER,vs],[gl.FRAGMENT_SHADER,fs]]){const o=gl.createShader(t);gl.shaderSource(o,s);gl.compileShader(o);
+ if(!gl.getShaderParameter(o,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(o));gl.attachShader(p,o);}
+ gl.bindAttribLocation(p,0,"a");gl.bindAttribLocation(p,1,"n");gl.bindAttribLocation(p,2,"k");gl.linkProgram(p);return p;}
+const solid=program(`attribute vec3 a,n,k;uniform mat4 P,V;uniform vec3 pos,scl;uniform float yaw,pitch;varying vec3 vn,w,vk;
+vec3 turn(vec3 q){float c=cos(pitch),s=sin(pitch);q=vec3(q.x,c*q.y-s*q.z,s*q.y+c*q.z);c=cos(yaw);s=sin(yaw);return vec3(c*q.x+s*q.z,q.y,-s*q.x+c*q.z);}
+void main(){w=pos+turn(a*scl);vn=turn(n/scl);vk=k;gl_Position=P*V*vec4(w,1.);}`,
+`precision mediump float;uniform vec3 col,eye;uniform float grid;varying vec3 vn,w,vk;
+void main(){vec3 N=normalize(vn);float sun=max(0.,dot(N,normalize(vec3(.4,.8,.35))));
+vec3 light=mix(vec3(.38,.33,.42),vec3(.55,.66,.8),N.y*.5+.5)+vec3(.55,.48,.36)*sun;
+vec3 c=col*vk;if(c.r>1.5){gl_FragColor=vec4(c-1.,1.);return;}
+if(grid>0.)c*=mod(floor(w.x/2.)+floor(w.z/2.),2.)<1.?1.:.86;
+float fog=smoothstep(25.,75.,length(w-eye));gl_FragColor=vec4(mix(c*light,vec3(.55,.74,.95),fog),1.);}`);
+const tex=program(`attribute vec3 a;uniform mat4 P,V;uniform vec3 pos,scl;uniform float yaw;varying vec2 uv;
+void main(){uv=vec2(a.x+.5,.5-a.y);vec3 q=a*scl;float c=cos(yaw),s=sin(yaw);gl_Position=P*V*vec4(pos+vec3(c*q.x,q.y,-s*q.x),1.);}`,
+`precision mediump float;uniform sampler2D t;varying vec2 uv;void main(){gl_FragColor=texture2D(t,uv);}`);
+function mesh(data){const b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(data),gl.STATIC_DRAW);return{b,count:data.length/9};}
+// model builder: every part adds coloured triangles to one list
+function tri(o,p,n,k){for(let i=0;i<3;i++)o.push(...p[i],...n[i],...k);}
+function ell(o,c,r,k,rows=10,cols=14,paint){const pt=(i,j)=>{const t=Math.PI*i/rows,f=2*Math.PI*j/cols,u=[Math.sin(t)*Math.cos(f),Math.cos(t),Math.sin(t)*Math.sin(f)];
+ return[[c[0]+u[0]*r[0],c[1]+u[1]*r[1],c[2]+u[2]*r[2]],unit([u[0]/r[0],u[1]/r[1],u[2]/r[2]]),u];};
+ for(let i=0;i<rows;i++)for(let j=0;j<cols;j++){const q=[pt(i,j),pt(i+1,j),pt(i+1,j+1),pt(i,j+1)];
+  for(const t of[[0,1,2],[0,2,3]]){const m=unit(t.map(x=>q[x][2]).reduce(add));tri(o,t.map(x=>q[x][0]),t.map(x=>q[x][1]),paint?paint(m):k);}}}
+// tube from a to b with radius r0 to r1 (r1=0 gives a cone)
+function tube(o,a,b,r0,r1,k,seg=10){const d=unit(sub(b,a)),x=unit(Math.abs(d[1])<.9?[d[2],0,-d[0]]:[0,d[2],-d[1]]),
+ y=[d[1]*x[2]-d[2]*x[1],d[2]*x[0]-d[0]*x[2],d[0]*x[1]-d[1]*x[0]];
+ const dir=i=>{const f=2*Math.PI*i/seg;return add(mul(x,Math.cos(f)),mul(y,Math.sin(f)));};
+ for(let i=0;i<seg;i++){const u=dir(i),v=dir(i+1),p=add(a,mul(u,r0)),q=add(a,mul(v,r0)),r=add(b,mul(v,r1)),t=add(b,mul(u,r1));
+  tri(o,[p,q,r],[u,v,v],k);tri(o,[p,r,t],[u,v,u],k);}}
+function blockInto(o,c,sz,k){for(let a=0;a<3;a++)for(const s of[-1,1]){const n=[0,0,0];n[a]=s;const u=(a+1)%3,v=(a+2)%3;
+ const P=(i,j)=>{const p=c.slice();p[a]+=s*sz[a]/2;p[u]+=i*sz[u]/2;p[v]+=j*sz[v]/2;return p;};
+ tri(o,[P(-1,-1),P(1,-1),P(1,1)],[n,n,n],k);tri(o,[P(-1,-1),P(1,1),P(-1,1)],[n,n,n],k);}}
+const model=build=>{const o=[];build(o);return mesh(o);};
+const W=[1,1,1],CUBE=model(o=>blockInto(o,[0,0,0],[1,1,1],W)),SPHERE=model(o=>ell(o,[0,0,0],[1,1,1],W));
+// wooden crate, one unit wide, matches the climbing blocks
+const CRATE=model(o=>{blockInto(o,[0,0,0],[.97,.97,.97],W);const d=[.55,.5,.45];
+ for(const i of[-.45,.45])for(const j of[-.45,.45]){blockInto(o,[i,j,0],[.1,.1,1],d);blockInto(o,[i,0,j],[.1,1,.1],d);blockInto(o,[0,i,j],[1,.1,.1],d);}});
+const FUR=[.16,.13,.14],SKIN=[.55,.38,.3];
+const hand=side=>model(o=>{ell(o,[0,0,0],[.075,.05,.085],FUR);ell(o,[0,-.025,-.005],[.055,.035,.065],SKIN);
+ for(const x of[-.045,0,.045]){tube(o,[x,0,-.06],[x*1.15,-.005,-.13],.024,.021,FUR);ell(o,[x*1.15,-.005,-.13],[.022,.022,.026],SKIN);}
+ tube(o,[side*.06,-.01,0],[side*.11,-.02,-.055],.027,.022,FUR);ell(o,[side*.11,-.02,-.055],[.023,.023,.023],SKIN);
+ tube(o,[0,0,.05],[0,.01,.2],.055,.045,FUR);});
+const HANDS=[hand(1),hand(-1)];
+const GOALIE=model(o=>{const f=[.55,.12,.1],sk=[.85,.62,.45],k=[.05,.05,.05];
+ ell(o,[0,.05,0],[.38,.42,.26],f);ell(o,[0,0,.17],[.25,.28,.13],sk);ell(o,[0,.6,.04],[.25,.23,.22],f);ell(o,[0,.55,.2],[.17,.14,.1],sk);
+ for(const s of[-1,1]){ell(o,[s*.08,.66,.25],[.035,.04,.02],k);ell(o,[s*.26,.64,0],[.07,.08,.04],sk);
+  tube(o,[s*.3,.25,0],[s*.62,.05,.1],.12,.09,f);ell(o,[s*.66,0,.13],[.13,.14,.08],[.95,.95,.95]);tube(o,[s*.16,-.3,0],[s*.22,-.58,.05],.13,.11,f);}});
+const MONSTER=model(o=>{const f=[.36,.1,.5],d=[.2,.04,.3],bone=[.95,.9,.75],glow=[2,1.85,1.1];
+ ell(o,[0,-.05,0],[.55,.6,.45],f);ell(o,[0,.55,.15],[.42,.36,.36],f);ell(o,[0,.4,.45],[.25,.12,.1],[.08,0,.03]);
+ for(const s of[-1,1]){ell(o,[s*.16,.66,.47],[.085,.07,.05],glow);ell(o,[s*.16,.66,.52],[.025,.05,.02],[.1,0,0]);
+  tube(o,[s*.24,.82,.1],[s*.5,1.2,0],.11,0,bone);tube(o,[s*.1,.47,.53],[s*.11,.35,.54],.035,0,bone);tube(o,[s*.22,-.5,0],[s*.3,-.8,.08],.18,.14,d);ell(o,[s*.3,-.82,.18],[.17,.08,.24],d);}
+ for(let i=0;i<5;i++)tube(o,[0,.55-i*.24,-.35],[0,.66-i*.24,-.68],.09,0,bone);});
+const ARM=model(o=>{const d=[.28,.06,.4];tube(o,[0,0,0],[0,-.55,.12],.15,.11,d);ell(o,[0,-.6,.13],[.15,.14,.15],d);
+ for(const x of[-.08,0,.08])tube(o,[x,-.66,.16],[x*1.3,-.82,.24],.04,0,[.95,.9,.75]);});
+// soccer ball: dark patches around the 12 corners of an icosahedron
+const ICO=[];for(const a of[-1,1])for(const b of[-1.618,1.618])for(const p of[[0,a,b],[a,b,0],[b,0,a]])ICO.push(unit(p));
+const SOCCER=model(o=>ell(o,[0,0,0],[1,1,1],W,24,32,u=>ICO.some(p=>dot(u,p)>.93)?[.12,.12,.14]:[.97,.97,.97]));
+const BASKET=model(o=>ell(o,[0,0,0],[1,1,1],W,24,32,u=>Math.abs(u[0])<.07||Math.abs(u[1])<.07||Math.abs(Math.abs(u[0])-.7)<.05?[.15,.07,.03]:[.93,.43,.08]));
+const HOOPRIM=model(o=>{const P=i=>[Math.cos(i*Math.PI/12)*HOOP.r,0,Math.sin(i*Math.PI/12)*HOOP.r];
+ for(let i=0;i<24;i++){tube(o,P(i),P(i+1),.035,.035,[1,.32,.05],6);const q=mul(P(i+.5),.65);q[1]=-.4;tube(o,P(i),q,.008,.008,W,4);tube(o,P(i+1),q,.008,.008,W,4);}});
+const NET=model(o=>{for(let x=-2.5;x<=2.5;x+=.5)tube(o,[x,0,0],[x,2.6,0],.012,.012,W,4);for(let y=.4;y<2.6;y+=.4)tube(o,[-2.5,y,0],[2.5,y,0],.012,.012,W,4);});
+const TREE=model(o=>{tube(o,[0,0,0],[0,4,0],.45,.3,[.45,.27,.14]);const g=[.18,.55,.22],l=[.3,.68,.25];
+ ell(o,[0,5,0],[2,1.7,2],g,7,9);ell(o,[1.2,4.3,.5],[1.3,1.1,1.3],l,7,9);ell(o,[-1.1,4.5,-.4],[1.4,1.2,1.4],g,7,9);ell(o,[.1,6.2,-.1],[1.3,1.1,1.3],l,7,9);});
+// everything that never moves is drawn in one go
+const SCENERY=model(o=>{const q=[];for(let i=-4;i<=4;i++){q.push([i*4.2,-25-(i&1)*2]);q.push([i*4.2,25+(i&1)*2]);}
+ for(let i=-4;i<=4;i++){q.push([-17-(i&1)*2,i*5]);q.push([17+(i&1)*2,i*5]);}
+ q.forEach(([x,z],n)=>{const t=[],h=1+(n%3)*.18;tube(t,[0,0,0],[0,5,0],.4,.3,[.45,.27,.14],7);
+  for(let j=0;j<3;j++)tube(t,[0,3.5+j*1.6,0],[0,6.4+j*1.7,0],2.3-j*.5,0,n%2?[.16,.5,.24]:[.24,.62,.22],9);
+  for(let v=0;v<t.length;v+=9)o.push(t[v]*h+x,t[v+1]*h,t[v+2]*h+z,...t.slice(v+3,v+9));});
+ blockInto(o,[0,-1.1,0],[90,1,90],[.2,.48,.2]);
+ for(const x of[-12.45,12.45])for(let z=-18;z<=18;z+=4.5)tube(o,[x,0,z],[x,7.2,z],.18,.18,[.95,.75,.2]);
+ for(const x of[-12.48,12.48])blockInto(o,[x,7,0],[.1,.25,41],[.95,.75,.2]);
+ blockInto(o,[0,.011,0],[24,.01,.12],W);for(let i=0;i<40;i++){const a=i*Math.PI/20,b=(i+1)*Math.PI/20;tube(o,[Math.cos(a)*3,.015,Math.sin(a)*3],[Math.cos(b)*3,.015,Math.sin(b)*3],.05,.05,W,4);}
+ for(const x of[-6,6])for(const z of[-12,0,12])ell(o,[x+(z?1:4),9.5,z*2.2],[2.6,.7,1.6],[1.9,1.93,1.97],6,9);});
+const QUAD=mesh([[-1,-1],[1,-1],[1,1],[-1,-1],[1,1],[-1,1]].flatMap(([x,y])=>[x/2,y/2,0,0,0,1,1,1,1]));
+function bind(m){gl.bindBuffer(gl.ARRAY_BUFFER,m.b);for(let i=0;i<3;i++){gl.enableVertexAttribArray(i);gl.vertexAttribPointer(i,3,gl.FLOAT,false,36,i*12);}}
+function sign(w,h){const c=document.createElement("canvas");c.width=w;c.height=h;const t=gl.createTexture();return{c,g:c.getContext("2d"),t,text:null};}
+function write(s,lines){const key=lines.join("|");if(key===s.text)return;s.text=key;const g=s.g,w=s.c.width,h=s.c.height;
+ g.fillStyle="#101830";g.fillRect(0,0,w,h);g.fillStyle="#fff";g.textAlign="center";g.textBaseline="middle";
+ lines.forEach((l,i)=>{let px=Math.floor(h/lines.length*.6);g.font="bold "+px+"px sans-serif";const m=g.measureText(l).width;if(m>w-20){px=Math.floor(px*(w-20)/m);g.font="bold "+px+"px sans-serif";}g.fillText(l,w/2,h*(i+.5)/lines.length);});
+ gl.bindTexture(gl.TEXTURE_2D,s.t);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,s.c);
+ for(const [k,v] of[[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE]])gl.texParameteri(gl.TEXTURE_2D,k,v);}
+const board=sign(1024,384),help=sign(768,384),labels=BUTTONS.map(()=>sign(256,96));
+function updateSigns(){
+ write(board,S.mode==="soccer"?["SOCCER","YOU "+S.score[0]+"  -  "+S.score[1]+" RIVAL",S.msg||"smack the ball in the goal"]:
+  S.mode==="basketball"?["BASKETBALL","POINTS "+S.score[0],S.msg||"hold GRIP to grab, swing and let go"]:
+  ["ESCAPE THE MONSTER","TIME "+Math.floor(S.time)+"s   BEST "+Math.floor(S.best)+"s",S.msg||"climb! do not get caught"]);
+ write(help,["HOW TO MOVE","Push the floor with your hands","Swing down and back to jump","Right stick turns","Touch a coloured button to swap mode"]);
+ BUTTONS.forEach((b,i)=>write(labels[i],[b[0].toUpperCase()]));}
+const U={};const loc=(p,n)=>U[n+(p===tex?"t":"s")]||(U[n+(p===tex?"t":"s")]=gl.getUniformLocation(p,n));
+function draw(m,pos,scl,col,yaw,pitch,grid){bind(m);gl.uniform3fv(loc(solid,"pos"),pos);gl.uniform3fv(loc(solid,"scl"),scl||[1,1,1]);
+ gl.uniform3fv(loc(solid,"col"),col||[1,1,1]);gl.uniform1f(loc(solid,"yaw"),yaw||0);gl.uniform1f(loc(solid,"pitch"),pitch||0);gl.uniform1f(loc(solid,"grid"),grid||0);gl.drawArrays(gl.TRIANGLES,0,m.count);}
+let spin=0;
+function drawScene(P,V,eye){
+ gl.useProgram(solid);gl.uniformMatrix4fv(loc(solid,"P"),false,P);gl.uniformMatrix4fv(loc(solid,"V"),false,V);gl.uniform3fv(loc(solid,"eye"),eye||S.head);
+ draw(SCENERY,[0,0,0]);
+ STATIC.forEach((b,i)=>draw(i<5?CUBE:CRATE,b.c,mul(b.h,2),b.col,0,0,i===0?1:0));
+ for(const b of solids().slice(STATIC.length))draw(CUBE,b.c,mul(b.h,2),b.col);
+ if(S.mode==="soccer"){draw(GOALIE,[S.goalie,.65,-18]);draw(NET,[0,0,-19.7]);draw(NET,[0,0,19.7]);}
+ if(S.mode==="basketball")draw(HOOPRIM,HOOP.c);
+ if(S.monster){const p=S.monster.p,y=Math.atan2(S.head[0]-p[0],S.head[2]-p[2]),sw=Math.sin(performance.now()/160);draw(MONSTER,p,null,null,y);
+  for(const s of[-1,1])draw(ARM,add(p,rotY([s*.55,.2,0],y)),null,null,y,-.5+s*sw*.8);}
+ if(S.ball){const R=ballR();draw(S.mode==="basketball"?BASKET:SOCCER,S.ball.p,[R,R,R],null,spin*.4,spin);}
+ S.hands.forEach((h,i)=>{if(h.pos){const q=handDir[i];draw(HANDS[i],h.pos,null,null,q[0],q[1]);}});
+ gl.useProgram(tex);gl.uniformMatrix4fv(gl.getUniformLocation(tex,"P"),false,P);gl.uniformMatrix4fv(gl.getUniformLocation(tex,"V"),false,V);bind(QUAD);
+ const q=(s,pos,w,h,yaw)=>{gl.bindTexture(gl.TEXTURE_2D,s.t);gl.uniform3fv(gl.getUniformLocation(tex,"pos"),pos);gl.uniform3fv(gl.getUniformLocation(tex,"scl"),[w,h,1]);gl.uniform1f(gl.getUniformLocation(tex,"yaw"),yaw);gl.drawArrays(gl.TRIANGLES,0,6);};
+ q(board,[0,4.8,-20.4],8,3,0);
+ q(help,[-3.5,1.4,3],2.6,1.3,.5);
+ BUTTONS.forEach((b,i)=>q(labels[i],[b[1][0],1.05,b[1][2]],.8,.3,-Math.PI/2));
 }
-function handleTag(m) {
-  if (peer && m.tag === peer.id) { me.it = true; me.free = Date.now() + 3000; state = 'You are IT!'; }
+function begin(){gl.enable(gl.DEPTH_TEST);gl.clearColor(.55,.74,.95,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);}
+// column-major 4x4 multiply
+const mm=(a,b)=>{const o=new Float32Array(16);for(let c=0;c<4;c++)for(let r=0;r<4;r++)for(let k=0;k<4;k++)o[c*4+r]+=a[k*4+r]*b[c*4+k];return o;};
+const rigInverse=()=>{const c=Math.cos(S.yaw),s=Math.sin(S.yaw),t=rotY(S.off,-S.yaw);return new Float32Array([c,0,s,0, 0,1,0,0, -s,0,c,0, -t[0],-t[1],-t[2],1]);};
+
+// ---------- sound and rumble ----------
+let audio=null;
+function beep(f,d,type,vol){if(!audio)return;const o=audio.createOscillator(),g=audio.createGain(),t=audio.currentTime;o.type=type||"sine";o.frequency.value=f;
+ g.gain.setValueAtTime(vol||.15,t);g.gain.exponentialRampToValueAtTime(.001,t+d);o.connect(g);g.connect(audio.destination);o.start(t);o.stop(t+d);}
+let pads=[null,null];
+const handDir=[[0,0],[0,0]];
+function rumble(i,s){const a=pads[i]&&pads[i].hapticActuators&&pads[i].hapticActuators[0];if(a)a.pulse(clamp(s,0,1),40);}
+function effects(){for(const [k,a,b] of S.events){
+ if(k==="touch"){rumble(a,.15+b*.2);if(b>.6)beep(90,.08,"triangle",.2);}
+ if(k==="kick"){rumble(a,b/4);beep(160,.1,"square",.1);}
+ if(k==="bounce")beep(220,.08,"sine",Math.min(.2,a*.03));
+ if(k==="button")beep(660,.15);
+ if(k==="score"){beep(523,.3);setTimeout(()=>beep(784,.5),150);}
+ if(k==="caught"){beep(70,.8,"sawtooth",.3);rumble(0,1);rumble(1,1);}}
+ S.events.length=0;}
+
+// ---------- VR session ----------
+let session=null,ref=null,last=0;
+function xrFrame(t,frame){session.requestAnimationFrame(xrFrame);
+ const dt=clamp((t-last)/1000,.001,.033);last=t;
+ const pose=frame.getViewerPose(ref);if(!pose)return;
+ const P=p=>[p.x,p.y,p.z], inp={head:P(pose.transform.position),hands:[null,null],turn:0};
+ pads=[null,null];
+ for(const src of session.inputSources){const i=src.handedness==="left"?0:src.handedness==="right"?1:-1;
+  if(i<0||!src.gripSpace)continue;const g=frame.getPose(src.gripSpace,ref);if(!g)continue;
+  const pad=src.gamepad;pads[i]=pad;inp.hands[i]={p:P(g.transform.position),grip:!!(pad&&pad.buttons[1]&&pad.buttons[1].pressed)};
+  const o=g.transform.orientation,f=[-2*(o.x*o.z+o.w*o.y),-2*(o.y*o.z-o.w*o.x),-(1-2*(o.x*o.x+o.y*o.y))];
+  handDir[i]=[Math.atan2(-f[0],-f[2])+S.yaw,Math.asin(clamp(f[1],-1,1))];
+  if(i===1&&pad)inp.turn=pad.axes[2]||0;}
+ step(inp,dt);if(S.ball)spin+=len(S.ball.v)*dt*2;effects();updateSigns();
+ const layer=session.renderState.baseLayer;gl.bindFramebuffer(gl.FRAMEBUFFER,layer.framebuffer);begin();
+ const rig=rigInverse();
+ for(const v of pose.views){const vp=layer.getViewport(v);gl.viewport(vp.x,vp.y,vp.width,vp.height);drawScene(v.projectionMatrix,mm(v.transform.inverse.matrix,rig),S.head);}
 }
-function wire(c, hosting, p) {
-  c.on('open', () => {
-    if (hosting && links.length >= 7) { c.send({ full: true }); return; }
-    links.push(c);
-    state = 'Connected';
-  });
-  c.on('data', m => {
-    if (m.full) { cfg.server = cfg.server + 1; setTimeout(join, 500); return; }
-    if (m.tag) {
-      handleTag(m);
-      if (hosting) links.forEach(o => { if (o !== c && o.open) o.send(m); });
-      return;
-    }
-    show(m);
-    if (hosting) links.forEach(o => { if (o !== c && o.open) o.send(m); });
-  });
-  c.on('close', () => {
-    links = links.filter(o => o !== c);
-    if (!hosting && peer === p) setTimeout(join, 1000 + Math.random()*2000);
-  });
-}
-function join() {
-  if (typeof Peer === 'undefined') { state = 'Multiplayer did not load'; return; }
-  if (peer) peer.destroy();
-  links = [];
-  Object.keys(others).forEach(drop);
-  calls = {};
-  const room = 'khalid-ape-jungle-k17439238-' + cfg.server;
-  const host = peer = new Peer(room);
-  answer(host);
-  host.on('open', () => state = 'Waiting for players');
-  host.on('connection', c => wire(c, true, host));
-  host.on('error', e => {
-    if (peer !== host) return;
-    if (e.type !== 'unavailable-id') { state = 'Network: ' + e.type; return; }
-    host.destroy();
-    const guest = peer = new Peer();
-    answer(guest);
-    guest.on('open', () => wire(guest.connect(room), false, guest));
-  });
-}
-async function toggleMic() {
-  try {
-    if (!mic) mic = await navigator.mediaDevices.getUserMedia({ audio: true });
-    else mic.getAudioTracks().forEach(t => t.enabled = !t.enabled);
-    state = mic.getAudioTracks()[0].enabled ? 'Mic on' : 'Mic off';
-  } catch (e) { state = 'Mic blocked'; }
-}
-
-const next = (list, v) => list[(list.indexOf(v)+1) % list.length];
-function buildComputer() {
-  make('a-box', { position: '0 1.75 -1.66', width: 1.5, height: 0.65, depth: 0.08, color: '#111111' });
-  panel = make('a-text', { position: '0 1.75 -1.6', align: 'center', width: 1.5, color: '#66ff88' });
-}
-
-AFRAME.registerComponent('gorilla', {
-  init() {
-    this.v = new THREE.Vector3();
-    this.hands = [...this.el.querySelectorAll('.hand')].map(el => ({ el, last: new THREE.Vector3() }));
-    this.sent = 0; this.saveAt = 0; this.coinAt = 20000;
-  },
-  reset() { this.v.set(0, 0, 0); this.hands.forEach(h => h.anchor = null); },
-  tick(t, ms) {
-    if (!panel) return;
-    const dt = Math.min(ms/1000, 0.05) || 0.016;
-    const rig = this.el.object3D.position;
-    const cam = this.el.querySelector('a-camera').object3D;
-    if (this.el.sceneEl.is('vr-mode')) {
-      const before = rig.clone(), sum = new THREE.Vector3();
-      let count = 0;
-      for (const h of this.hands) {
-        const local = h.el.object3D.position;
-        const delta = local.clone().sub(h.last);
-        h.last.copy(local);
-        const world = rig.clone().add(local);
-        if (h.anchor && delta.getComponent(h.axis)*h.sign > 0.004) h.anchor = null;
-        if (!h.anchor) {
-          const hit = touch(world, 0.1);
-          if (hit && hit.s === ground && cfg.mode === 'LAVA') { respawn(); return; }
-          if (hit && delta.getComponent(hit.i)*hit.sign <= 0.004) {
-            h.anchor = world.clone().setComponent(hit.i, hit.face);
-            h.axis = hit.i;
-            h.sign = hit.sign;
-          }
-        }
-        if (h.anchor) { sum.add(h.anchor).sub(local); count++; }
-        for (const b of buttons)
-          if (t > pressed && Math.hypot(world.x-b.x, world.y-b.y, world.z-b.z) < 0.14) {
-            pressed = t + 700;
-            b.run();
-          }
-      }
-      if (count) {
-        rig.copy(sum.divideScalar(count));
-        this.v.copy(rig).sub(before).divideScalar(dt).multiplyScalar(cfg.jump).clampLength(0, cfg.speed);
-      } else {
-        this.v.y -= cfg.gravity*dt;
-        rig.addScaledVector(this.v, dt);
-      }
-      if (cfg.mode === 'LAVA' && rig.y <= 0.02) { respawn(); return; }
-    }
-    if (rig.y < 0) { rig.y = 0; this.v.set(0,0,0); }
-    const wall = touch(rig.clone().add(cam.position), 0.2);
-    if (wall) {
-      const axis = 'xyz'[wall.i];
-      rig[axis] = wall.face - cam.position[axis];
-      this.v[axis] = 0;
-    }
-    if (t < this.sent) return;
-    this.sent = t + 66;
-    paint(this.el, me.it ? '#ff2a2a' : colors[acct.color]);
-    const at = o => rig.clone().add(o.position);
-    const head = at(cam), hl = at(this.hands[0].el.object3D), hr = at(this.hands[1].el.object3D);
-    if (cfg.mode === 'TAG' && me.it && Date.now() > me.free) {
-      for (const id in others) {
-        const p = others[id].head.object3D.position;
-        if ([head, hl, hr].some(v => v.distanceTo(p) < 0.6)) {
-          links.forEach(c => { if (c.open) c.send({ tag: id }); });
-          me.it = false; me.free = Date.now() + 3000;
-          acct.coins += 5; state = 'Tagged! +5 coins';
-          break;
-        }
-      }
-    }
-    if (peer && peer.id) {
-      const m = { id: peer.id, c: acct.color, it: me.it, o: acct.outfit | 0, ch: me.ch ? 1 : 0, hd: me.hd ? 1 : 0, hp: me.hp || null, yaw: cam.rotation.y,
-        h: head.toArray(), l: hl.toArray(), r: hr.toArray() };
-      links.forEach(c => { if (c.open) c.send(m); });
-    }
-    for (const id in others) {
-      if (Date.now() - others[id].seen > 5000) drop(id);
-      else if (mic && !calls[id] && peer.open) calls[id] = peer.call(id, mic);
-    }
-    if (t > this.coinAt) { acct.coins++; this.coinAt = t + 20000; }
-    if (t > this.saveAt) { this.saveAt = t + 5000; store.save(acct); }
-    panel.setAttribute('value',
-      `${acct.name}  Coins ${acct.coins}  Code ${acct.code}\nMode ${cfg.mode}${me.it ? '  YOU ARE IT' : ''}  Server ${cfg.server}  Players ${Object.keys(others).length+1}\nSpeed ${cfg.speed} Jump ${cfg.jump} Floor ${cfg.floor} Gravity ${cfg.gravity}\n${state}`);
-  }
-});
-
-AFRAME.registerComponent('phone', {
-  init() {
-    this.vy = 0; this.dx = 0; this.dy = 0;
-    if (!('ontouchstart' in window)) return;
-    const pad = document.createElement('div');
-    pad.style.cssText = 'position:fixed;left:30px;bottom:30px;width:200px;height:200px;border-radius:50%;background:rgba(255,255,255,.3);z-index:9998;touch-action:none';
-    const jump = document.createElement('button');
-    jump.textContent = 'JUMP';
-    jump.style.cssText = 'position:fixed;right:30px;bottom:50px;width:140px;height:140px;border-radius:50%;font-size:30px;z-index:9998';
-    jump.ontouchstart = () => { if (this.el.object3D.position.y <= 0.01) this.vy = 2.2 * cfg.jump; };
-    let o;
-    pad.ontouchstart = e => { o = e.touches[0]; e.preventDefault(); };
-    pad.ontouchmove = e => {
-      const t = e.touches[0];
-      this.dx = Math.max(-1, Math.min(1, (t.clientX - o.clientX) / 70));
-      this.dy = Math.max(-1, Math.min(1, (t.clientY - o.clientY) / 70));
-      e.preventDefault();
-    };
-    pad.ontouchend = () => { this.dx = 0; this.dy = 0; };
-    document.body.append(pad, jump);
-  },
-  tick(t, ms) {
-    if (this.el.sceneEl.is('vr-mode')) return;
-    const dt = Math.min(ms / 1000, 0.05) || 0.016;
-    const rig = this.el.object3D.position;
-    const yaw = this.el.querySelector('a-camera').object3D.rotation.y;
-    const sp = 3 * dt;
-    rig.x += (this.dx * Math.cos(yaw) + this.dy * Math.sin(yaw)) * sp;
-    rig.z += (-this.dx * Math.sin(yaw) + this.dy * Math.cos(yaw)) * sp;
-    this.vy -= cfg.gravity * dt;
-    rig.y += this.vy * dt;
-    if (rig.y < 0) { rig.y = 0; this.vy = 0; }
-  }
-});
-
-AFRAME.registerComponent('world', {
-  init() {
-    this.el.addEventListener('loaded', () => {
-      document.querySelectorAll('.hand').forEach(h => makeHand(h));
-      buildMap(); setFloor(); buildComputer(); join();
-    });
-  }
-});
-</script>
-
-<a-scene world>
-  <a-entity gorilla phone>
-    <a-camera position="0 1.6 0" wasd-controls="enabled: false"></a-camera>
-    <a-entity class="hand" position="-0.3 1 -0.3" meta-touch-controls="hand: left; model: false"></a-entity>
-    <a-entity class="hand" position="0.3 1 -0.3" meta-touch-controls="hand: right; model: false"></a-entity>
-  </a-entity>
-  <a-sky color="#9fd8ff"></a-sky>
-</a-scene>
-<button onclick="toggleMic()"
-  style="position:fixed;top:120px;left:20px;z-index:9999;font-size:40px;padding:20px">MIC</button>
-<button onclick="document.querySelector('a-scene').enterVR()"
-  style="position:fixed;top:20px;left:20px;z-index:9999;font-size:40px;padding:20px">PLAY IN VR</button>
-
-<script>
-let xray = false;
-const baseHand = makeHand;
-makeHand = function (parent) {
-  const h = baseHand(parent);
-  const bone = (w, hh, d, pos, rot) =>
-    make('a-box', { class: 'bone', width: w, height: hh, depth: d, color: '#f4f1e8',
-      position: pos, rotation: rot || '0 0 0', visible: xray }, h);
-  bone(0.05, 0.012, 0.06, '0 0 0');
-  [-0.03, -0.01, 0.01, 0.03].forEach(x => bone(0.008, 0.008, 0.07, `${x} 0 -0.075`));
-  bone(0.01, 0.008, 0.05, '0.05 0 -0.02', '0 40 0');
-  if (xray) h.querySelectorAll('.skin').forEach(e => {
-    e.setAttribute('transparent', true);
-    e.setAttribute('opacity', 0.25);
-  });
-  return h;
-};
-function setXray(on) {
-  xray = on;
-  document.querySelectorAll('.skin').forEach(e => {
-    e.setAttribute('transparent', true);
-    e.setAttribute('opacity', on ? 0.25 : 0.9);
-  });
-  document.querySelectorAll('.bone').forEach(e => e.setAttribute('visible', on));
-}
-AFRAME.registerComponent('myarms', {
-  init() {
-    const mk = () => ({
-      skin: make('a-cylinder', { class: 'skin', radius: 0.045, height: 1, color: colors[acct.color] }, this.el),
-      bone: make('a-cylinder', { class: 'bone', radius: 0.015, height: 1, color: '#f4f1e8', visible: xray }, this.el),
-      shoulder: make('a-sphere', { class: 'skin', radius: 0.07, color: colors[acct.color] }, this.el)
-    });
-    this.arms = [mk(), mk()];
-    this.cam = this.el.querySelector('a-camera').object3D;
-    this.hands = [...this.el.querySelectorAll('.hand')];
-  },
-  tick() {
-    const yaw = this.cam.rotation.y, p = this.cam.position;
-    const c = Math.cos(yaw) * 0.2, s = Math.sin(yaw) * 0.2;
-    [-1, 1].forEach((side, i) => {
-      const sh = [p.x + side * c, p.y - 0.25, p.z - side * s];
-      const hp = this.hands[i].object3D.position.toArray();
-      const arm = this.arms[i];
-      limb(arm.skin, sh, hp);
-      limb(arm.bone, sh, hp);
-      arm.shoulder.object3D.position.fromArray(sh);
-    });
-  }
-});
-setTimeout(() => document.querySelector('[gorilla]').setAttribute('myarms', ''), 1500);
-</script>
-
-<script>
-let map = 'JUNGLE', monster, exitPos = new THREE.Vector3(244, 2.6, 18);
-const mon = { speed: 2, grace: 0 };
-const rng = a => () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a);
-  t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
-
-function buildBackrooms() {
-  block(220, -2.4, 0, 60, 6, 60, '#c9b458');
-  [[220,-30,60,0.5],[220,30,60,0.5],[190,0,0.5,60],[250,0,0.5,60]]
-    .forEach(([x, z, w, d]) => block(x, 2.1, z, w, 3, d, '#b8a548'));
-  const r = rng(1337), ox = 206, oz = -20, S = 4;
-  for (let i = 0; i <= 10; i++) for (let j = 0; j < 10; j++) {
-    if (r() < 0.32) block(ox + i*S, 2.1, oz + j*S + S/2, 0.4, 3, S, '#d6c25a');
-    if (r() < 0.32) block(ox + j*S + S/2, 2.1, oz + i*S, S, 3, 0.4, '#d6c25a');
-  }
-  make('a-cylinder', { position: '244 2.6 18', radius: 0.5, height: 4, color: '#00ff88' });
-  make('a-text', { value: 'EXIT', position: '244 4.9 18', align: 'center', width: 6, color: '#00ff88' });
-  monster = make('a-entity', { visible: false });
-  const part = (tag, a) => make(tag, Object.assign({ color: '#050505' }, a), monster);
-  part('a-cylinder', { radius: 0.25, height: 2.2, position: '0 1.1 0' });
-  part('a-sphere', { radius: 0.22, position: '0 2.45 0' });
-  part('a-cylinder', { radius: 0.05, height: 1.6, position: '-0.4 1.5 0', rotation: '0 0 12' });
-  part('a-cylinder', { radius: 0.05, height: 1.6, position: '0.4 1.5 0', rotation: '0 0 -12' });
-  part('a-sphere', { radius: 0.04, position: '-0.08 2.47 -0.19', color: '#ff0000' });
-  part('a-sphere', { radius: 0.04, position: '0.08 2.47 -0.19', color: '#ff0000' });
-}
-const baseMap = buildMap;
-buildMap = function () { baseMap(); buildBackrooms(); };
-
-function goTo(name) {
-  map = name;
-  const g = document.querySelector('[gorilla]');
-  const scene = document.querySelector('a-scene');
-  const sky = document.querySelector('a-sky');
-  cfg.gravity = 2.5; cfg.speed = 6; cfg.jump = 1.2;
-  if (name === 'BACKROOMS') {
-    g.object3D.position.set(202, 0, 0);
-    sky.setAttribute('color', '#c9b458');
-    scene.setAttribute('fog', 'type: exponential; color: #c9b458; density: 0.09');
-    monster.setAttribute('visible', true);
-    monster.object3D.position.set(235, 0.6, 12);
-    mon.speed = 2; mon.grace = performance.now() + 8000;
-    setMode('FREE');
-    state = 'Find the EXIT. Run!';
-  } else {
-    g.object3D.position.set(0, 0, 0);
-    sky.setAttribute('color', '#9fd8ff');
-    scene.removeAttribute('fog');
-    if (monster) monster.setAttribute('visible', false);
-    setMode(name === 'LAVA' ? 'LAVA' : name === 'TAG' ? 'TAG' : 'FREE');
-    if (name === 'MOON') cfg.gravity = 1;
-    if (name === 'TURBO') { cfg.speed = 10; cfg.jump = 1.8; }
-  }
-  g.components.gorilla.reset();
-}
-
-AFRAME.registerComponent('hunt', {
-  tick(t, ms) {
-    if (map !== 'BACKROOMS' || !monster || !panel) return;
-    const dt = Math.min(ms / 1000, 0.05);
-    const g = document.querySelector('[gorilla]');
-    const head = g.object3D.position.clone().add(g.querySelector('a-camera').object3D.position);
-    const mp = monster.object3D.position;
-    const dx = head.x - mp.x, dz = head.z - mp.z, d = Math.hypot(dx, dz) || 1;
-    monster.object3D.rotation.y = Math.atan2(-dx, -dz);
-    if (t > mon.grace) {
-      mon.speed = Math.min(mon.speed + dt * 0.03, 4.5);
-      mp.x += dx / d * mon.speed * dt;
-      mp.z += dz / d * mon.speed * dt;
-    }
-    if (t > mon.grace && d < 0.9 && head.y < 4.5) {
-      g.object3D.position.set(202, 0, 0);
-      g.components.gorilla.reset();
-      mp.set(235, 0.6, 12);
-      mon.speed = 2; mon.grace = t + 6000;
-      state = 'The monster got you!';
-    }
-    if (head.distanceTo(exitPos) < 1.5) {
-      acct.coins += 50; store.save(acct);
-      goTo('JUNGLE');
-      state = 'You escaped! +50 coins';
-    }
-  }
-});
-setTimeout(() => document.querySelector('a-scene').setAttribute('hunt', ''), 1500);
-</script>
-
-<script>
-let tab = 'PLAY', defs = [], groups = [], tabBoxes = {}, mirrors = [], ac;
-const TABS = ['PLAY', 'WORLDS', 'ME', 'SETTINGS'];
-const LISTS = { speed: [3,4,5,6,7,8,10,12], jump: [0.8,1,1.2,1.5,1.8,2.2],
-                gravity: [0.5,1,1.5,2.5,4,6,9.8], floor: [0.3,0.4,0.5,0.6,0.7,0.8,0.9] };
-function step(key, dir) {
-  const L = LISTS[key];
-  let i = L.indexOf(cfg[key]);
-  if (i < 0) i = 0;
-  cfg[key] = L[Math.max(0, Math.min(L.length - 1, i + dir))];
-  if (key === 'floor') setFloor();
-}
-function beep() {
-  try {
-    ac = ac || new AudioContext();
-    if (ac.resume) ac.resume();
-    const o = ac.createOscillator(), g = ac.createGain();
-    o.frequency.value = 660; g.gain.value = 0.05;
-    o.connect(g); g.connect(ac.destination);
-    o.start(); o.stop(ac.currentTime + 0.06);
-  } catch (e) {}
-}
-function refresh() {
-  buttons.length = 0;
-  defs.forEach(d => { if (d.tab === '*' || d.tab === tab) buttons.push({ x: d.x, y: d.y, z: -1.6, run: d.run }); });
-  groups.forEach(g => g.el.setAttribute('visible', g.tab === tab));
-  for (const n in tabBoxes) tabBoxes[n].forEach(b => b.setAttribute('color', n === tab ? '#ffd54f' : '#7dd3fc'));
-}
-function goHome() {
-  const g = document.querySelector('[gorilla]');
-  g.object3D.position.set(map === 'BACKROOMS' ? 202 : 0, 0, 0);
-  g.components.gorilla.reset();
-}
-const ACTIONS = {
-  PLAY: [['FREE', () => setMode('FREE')], ['TAG', () => setMode('TAG')], ['LAVA', () => setMode('LAVA')],
-         ['BE IT', () => { me.it = true; me.free = Date.now() + 3000; }],
-         ['HOME', goHome], ['MIC', toggleMic],
-         ['MUTE', () => { muted = !muted; audios.forEach(a => a.muted = muted); }],
-         ['SERVER', () => { cfg.server++; state = 'Connecting...'; join(); }]],
-  WORLDS: ['JUNGLE', 'LAVA', 'MOON', 'TURBO', 'TAG', 'BACKROOMS'].map(n => [n, () => goTo(n)]),
-  ME: [['COLOR', () => { acct.color = (acct.color + 1) % colors.length; store.save(acct); }],
-       ['NEW ID', () => { acct = newAccount(); store.save(acct); }],
-       ['X-RAY', () => setXray(!xray)]],
-  SETTINGS: [['SPEED -', () => step('speed', -1)], ['SPEED +', () => step('speed', 1)],
-             ['JUMP -', () => step('jump', -1)], ['JUMP +', () => step('jump', 1)],
-             ['GRAV -', () => step('gravity', -1)], ['GRAV +', () => step('gravity', 1)],
-             ['FLOOR -', () => step('floor', -1)], ['FLOOR +', () => step('floor', 1)]]
-};
-function computer(cx, main) {
-  const root = make('a-entity', { position: `${cx} 0 -1.6` });
-  make('a-box', { position: '0 1.9 -0.1', width: 1.72, height: 0.84, depth: 0.04, color: '#6a5cff' }, root);
-  make('a-box', { position: '0 1.9 -0.06', width: 1.62, height: 0.74, depth: 0.08, color: '#0b0b16' }, root);
-  const scr = make('a-text', { position: '0 1.9 0', align: 'center', width: 1.5, color: '#66ff88' }, root);
-  if (main) panel = scr; else mirrors.push(scr);
-  const btn = (name, x, y, w, color, fn, t) => {
-    const el = make('a-box', { position: `${x} ${y} 0`, width: w, height: 0.17, depth: 0.08, color }, t);
-    make('a-text', { value: name, position: '0 0 0.05', align: 'center', color: '#000000', width: 1.7 }, el);
-    return el;
-  };
-  TABS.forEach((n, i) => {
-    const x = (i - 1.5) * 0.4;
-    const el = btn(n, x, 1.42, 0.38, '#7dd3fc', null, root);
-    (tabBoxes[n] = tabBoxes[n] || []).push(el);
-    defs.push({ tab: '*', x: cx + x, y: 1.42, run: () => { beep(); tab = n; refresh(); } });
-  });
-  TABS.forEach(t => {
-    const g = make('a-entity', {}, root);
-    groups.push({ tab: t, el: g });
-    ACTIONS[t].forEach(([name, fn], i) => {
-      const x = (i % 4 - 1.5) * 0.4, y = 1.18 - Math.floor(i / 4) * 0.24;
-      const el = btn(name, x, y, 0.38, '#ffd54f', fn, g);
-      defs.push({ tab: t, x: cx + x, y, run: () => {
-        el.setAttribute('scale', '1.15 1.15 1.15');
-        setTimeout(() => el.setAttribute('scale', '1 1 1'), 150);
-        beep(); fn();
-      } });
-    });
-  });
-}
-buildComputer = function () {
-  defs = []; groups = []; tabBoxes = {}; mirrors = [];
-  computer(0, true);
-  computer(202, false);
-  refresh();
-  setInterval(() => {
-    if (!panel) return;
-    const v = panel.getAttribute('value');
-    mirrors.forEach(m => m.setAttribute('value', v));
-  }, 200);
-};
-</script>
-
-<script>
-let night = false;
-const jr = a => () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a);
-  t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
-
-function newJungle() {
-  for (let i = solids.length - 1; i >= 0; i--) {
-    const s = solids[i];
-    if (s !== ground && s.min[0] < 100) { s.el.remove(); solids.splice(i, 1); }
-  }
-  const r = jr(2026);
-  const free = (x, z) => Math.hypot(x - 16, z + 14) > 9 && Math.hypot(x + 6, z + 16) > 8 &&
-    Math.hypot(x + 20, z - 18) > 10 && Math.hypot(x + 14, z - 8) > 7 &&
-    Math.hypot(x + 24, z + 10) > 5 && Math.hypot(x - 4, z - 24) > 5 && Math.hypot(x - 24, z - 12) > 5;
-
-  [[0,-30,60,1],[0,30,60,1],[-30,0,1,60],[30,0,1,60]].forEach(([x, z, w, d]) => block(x, 6, z, w, 12, d, '#3d5a3d'));
-
-  for (let i = 0; i < 6; i++) block(-6, 0.5 + i*0.25, -6 - i*1.3, 2, 0.5 + i*0.5, 1.2, '#a1887f');
-  block(-6, 3.4, -16, 6, 0.4, 5, '#c69c6d');
-  [[-8.8,-18.3],[-3.2,-18.3],[-8.8,-13.7],[-3.2,-13.7]].forEach(([x, z]) => block(x, 4.4, z, 0.3, 1.6, 0.3, '#6e4a2a'));
-
-  block(16, 8, -14, 2.4, 16, 2.4, '#6e4a2a');
-  block(16, 16.5, -14, 10, 1, 10, '#2e7d32');
-  block(16, 18, -14, 7, 1, 7, '#43a047');
-  block(16, 19.5, -14, 4, 1, 4, '#66bb6a');
-  for (let i = 0; i < 9; i++) {
-    const a = i * 0.9;
-    block(16 + Math.cos(a) * 4.2, 1.5 + i * 1.8, -14 + Math.sin(a) * 4.2, 2.5, 0.4, 2.5, '#a1887f');
-  }
-
-  for (let i = 0; i < 12; i++) {
-    const a = i * 0.52 + 0.3, x = Math.cos(a) * 22, z = Math.sin(a) * 22, h = 8 + (i % 3) * 2;
-    if (!free(x, z)) continue;
-    block(x, h / 2, z, 1, h, 1, '#6e4a2a');
-    block(x, h + 0.3, z, 4.5, 0.7, 4.5, i % 2 ? '#2e7d32' : '#43a047');
-  }
-
-  [[12,1.5],[9,3],[6,4.5],[3,6]].forEach(([w, y], i) => block(-20, y - 0.75, 18, w, 1.5, w, i % 2 ? '#8d8d8d' : '#757575'));
-
-  make('a-cylinder', { position: '-14 0.63 8', radius: 5, height: 0.03, color: '#3aa0ff', opacity: 0.8, transparent: true });
-  for (let i = 0; i < 5; i++) block(-18 + i * 2, 0.45, 8 + Math.sin(i * 1.3) * 1.5, 1.2, 0.6, 1.2, '#8d8d8d');
-
-  block(8, 2.5, -8, 5, 5, 0.6, '#ff8a65');
-  block(8, 5.3, -8, 5, 0.6, 3, '#ffab91');
-
-  [[-24,-10],[4,24],[24,12]].forEach(([x, z]) => {
-    block(x, 2.2, z, 1.2, 4.4, 1.2, '#f5f0e1');
-    block(x, 4.7, z, 5, 0.6, 5, '#e53935');
-  });
-
-  for (let i = 0; i < 18; i++) {
-    const x = (r() - 0.5) * 54, z = (r() - 0.5) * 54;
-    if (Math.hypot(x, z) < 5 || !free(x, z)) continue;
-    make('a-cylinder', { position: `${x} 0.85 ${z}`, radius: 0.08, height: 0.5, color: '#f5f0e1' });
-    make('a-sphere', { position: `${x} 1.1 ${z}`, radius: 0.28, scale: '1 0.5 1', color: i % 2 ? '#e53935' : '#ab47bc' });
-  }
-
-  for (let i = 0; i < 26; i++) {
-    const x = (r() - 0.5) * 52, z = (r() - 0.5) * 52, y = 1 + r() * 6;
-    make('a-sphere', { class: 'fly', position: `${x} ${y} ${z}`, radius: 0.05,
-      material: 'shader: flat; color: #ffff99',
-      animation: `property: position; to: ${x + 1} ${y + 0.8} ${z - 1}; dir: alternate; dur: ${1800 + Math.floor(r() * 2500)}; loop: true; easing: easeInOutSine` });
-  }
-
-  make('a-sphere', { position: '60 45 -90', radius: 7, material: 'shader: flat; color: #fff1a8' });
-  for (let i = 0; i < 8; i++) {
-    const x = (r() - 0.5) * 120, z = (r() - 0.5) * 120, y = 28 + r() * 8;
-    make('a-box', { position: `${x} ${y} ${z}`, width: 9 + r() * 6, height: 1.6, depth: 5 + r() * 4,
-      color: '#ffffff', opacity: 0.85, transparent: true,
-      animation: `property: position; to: ${x + 25} ${y} ${z}; dir: alternate; dur: 60000; loop: true; easing: linear` });
-  }
-}
-const jungleBase = buildMap;
-buildMap = function () { jungleBase(); newJungle(); };
-
-function setNight(on) {
-  night = on;
-  if (map === 'BACKROOMS') return;
-  const sky = document.querySelector('a-sky'), scene = document.querySelector('a-scene');
-  sky.setAttribute('color', on ? '#0b1233' : '#9fd8ff');
-  if (on) scene.setAttribute('fog', 'type: exponential; color: #0b1233; density: 0.015');
-  else scene.removeAttribute('fog');
-  document.querySelectorAll('.fly').forEach(f => f.setAttribute('scale', on ? '2.5 2.5 2.5' : '1 1 1'));
-}
-const goBase = goTo;
-goTo = function (n) { night = false; goBase(n); };
-ACTIONS.SETTINGS.push(['DAY/NIGHT', () => setNight(!night)]);
-</script>
-
-
-<script>
-const clocks = [];
-function refresh() {
-  buttons.length = 0;
-  defs.forEach(d => { if (d.tab === '*' || d.tab === tab) buttons.push({ x: d.x, y: d.y, z: d.z, run: d.run }); });
-  groups.forEach(g => g.el.setAttribute('visible', g.tab === tab));
-  for (const n in tabBoxes) tabBoxes[n].forEach(b => b.setAttribute('color', n === tab ? '#ffd54f' : '#7dd3fc'));
-}
-function computer(cx, main) {
-  const root = make('a-entity', { position: `${cx} 0 0` });
-  const box = (w, h, d, x, y, z, color, p) =>
-    make('a-box', { width: w, height: h, depth: d, position: `${x} ${y} ${z}`, color }, p || root);
-
-  box(2.3, 0.06, 1.05, 0, 1.0, -1.4, '#a1887f');
-  [[-1.05, -0.95], [1.05, -0.95], [-1.05, -1.85], [1.05, -1.85]].forEach(([x, z]) => box(0.08, 0.4, 0.08, x, 0.8, z, '#6d4c41'));
-
-  box(0.3, 0.7, 0.5, 1.45, 0.95, -1.6, '#1b1b22');
-  [0.8, 0.85, 0.9].forEach(y => box(0.2, 0.02, 0.01, 1.45, y, -1.345, '#444455'));
-  make('a-sphere', { position: '1.45 1.2 -1.345', radius: 0.015, color: '#00ff66',
-    animation: 'property: scale; to: 0.3 0.3 0.3; dir: alternate; dur: 900; loop: true' }, root);
-
-  box(0.3, 0.01, 0.3, 0.98, 1.035, -1.4, '#222233');
-  make('a-sphere', { position: '0.98 1.06 -1.4', radius: 0.04, scale: '1 0.6 1.5', color: '#dddddd' }, root);
-  make('a-cylinder', { position: '-1.0 1.08 -1.7', radius: 0.05, height: 0.1, color: '#e53935' }, root);
-
-  box(0.1, 0.45, 0.06, 0, 1.25, -1.9, '#333340');
-  box(0.5, 0.03, 0.1, 0, 1.045, -1.88, '#333340');
-  box(1.8, 0.95, 0.07, 0, 1.95, -1.9, '#1c1c24');
-  box(1.66, 0.8, 0.02, 0, 1.95, -1.86, '#0b0b16');
-  box(1.66, 0.08, 0.02, 0, 1.6, -1.845, '#1a2a44');
-  make('a-text', { value: 'JELLY OS', position: '-0.78 1.6 -1.83', anchor: 'left', align: 'left', width: 1.2, color: '#7dd3fc' }, root);
-  clocks.push(make('a-text', { value: '', position: '0.78 1.6 -1.83', anchor: 'right', align: 'right', width: 1.2, color: '#ffffff' }, root));
-  const scr = make('a-text', { position: '0 2.03 -1.83', align: 'center', width: 1.5, color: '#66ff88' }, root);
-  if (main) panel = scr; else mirrors.push(scr);
-
-  box(1.75, 0.03, 0.87, 0, 1.045, -1.385, '#2b2b36');
-  const key = (name, x, z, color, parent) => {
-    const el = box(0.34, 0.03, 0.18, x, 1.07, z, color, parent);
-    make('a-text', { value: name, position: '0 0.02 0', rotation: '-90 0 0', align: 'center', color: '#000000', width: 1.5 }, el);
-    return el;
-  };
-  TABS.forEach((n, i) => {
-    const x = (i - (TABS.length - 1) / 2) * 0.33;
-    const el = key(n, x, -1.02, '#7dd3fc', root);
-    (tabBoxes[n] = tabBoxes[n] || []).push(el);
-    defs.push({ tab: '*', x: cx + x, y: 1.07, z: -1.02, run: () => { beep(); tab = n; refresh(); } });
-  });
-  TABS.forEach(t => {
-    const g = make('a-entity', {}, root);
-    groups.push({ tab: t, el: g });
-    ACTIONS[t].forEach(([name, fn], i) => {
-      const x = (i % 4 - 1.5) * 0.4, z = -1.28 - Math.floor(i / 4) * 0.22;
-      const el = key(name, x, z, '#ffd54f', g);
-      defs.push({ tab: t, x: cx + x, y: 1.07, z, run: () => {
-        el.setAttribute('scale', '1.15 0.5 1.15');
-        setTimeout(() => el.setAttribute('scale', '1 1 1'), 150);
-        beep(); fn();
-      } });
-    });
-  });
-}
-setInterval(() => {
-  const t = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  clocks.forEach(c => c.setAttribute('value', t));
-}, 1000);
-
-</script>
-
-<script>
-(() => {
-  if (!('ontouchstart' in window)) return;
-  const css = document.createElement('style');
-  css.textContent = `
-  #mbtn{position:fixed;top:20px;right:20px;z-index:9999;font-size:34px;padding:16px 26px;border-radius:16px;border:0;background:#7dd3fc}
-  #mmenu{position:fixed;left:0;top:0;right:0;bottom:0;z-index:10000;background:rgba(10,10,25,.95);color:#fff;font-family:sans-serif;overflow:auto;padding:16px;display:none}
-  #mmenu .row{display:flex;flex-wrap:wrap;gap:10px;margin:12px 0}
-  #mmenu button{font-size:26px;padding:16px 20px;border-radius:14px;border:0;background:#ffd54f;min-width:30%;flex:1}
-  #mmenu button.tab{background:#7dd3fc}
-  #mmenu button.on{background:#ffffff;outline:4px solid #ffd54f}
-  #mmenu button.close{background:#ff7a7a;width:100%}
-  #minfo{font-size:24px;line-height:1.4;white-space:pre-wrap;color:#66ff88}`;
-  document.head.appendChild(css);
-
-  const menu = document.createElement('div'); menu.id = 'mmenu';
-  const info = document.createElement('div'); info.id = 'minfo';
-  const tabsRow = document.createElement('div'); tabsRow.className = 'row';
-  const body = document.createElement('div'); body.className = 'row';
-  let cur = 'PLAY', timer = null;
-
-  const mk = (text, cls, fn) => {
-    const b = document.createElement('button');
-    b.textContent = text; b.className = cls || '';
-    b.onclick = fn;
-    return b;
-  };
-  const upd = () => {
-    info.textContent = `${acct.name}   Coins ${acct.coins}\nCode ${acct.code}\nMode ${cfg.mode}${me.it ? '  - YOU ARE IT' : ''}   Server ${cfg.server}   Players ${Object.keys(others).length + 1}\nSpeed ${cfg.speed}  Jump ${cfg.jump}  Gravity ${cfg.gravity}\n${state}`;
-  };
-  const rename = () => {
-    const n = prompt('Pick a name (max 14 letters)', acct.name);
-    if (n && n.trim()) { acct.name = n.trim().slice(0, 14); store.save(acct); }
-  };
-  const draw = () => {
-    tabsRow.innerHTML = ''; body.innerHTML = '';
-    TABS.forEach(n => tabsRow.appendChild(mk(n, 'tab' + (n === cur ? ' on' : ''), () => { cur = n; draw(); })));
-    const list = ACTIONS[cur].concat(cur === 'ME' ? [['RENAME', rename]] : []);
-    list.forEach(([name, fn]) => body.appendChild(mk(name, '', () => { fn(); upd(); })));
-  };
-  const closeBtn = mk('CLOSE', 'close', () => {
-    menu.style.display = 'none';
-    clearInterval(timer);
-  });
-  menu.append(info, tabsRow, body, closeBtn);
-  document.body.appendChild(menu);
-
-  const open = mk('MENU', '', () => {
-    menu.style.display = 'block';
-    draw(); upd();
-    clearInterval(timer);
-    timer = setInterval(upd, 500);
-  });
-  open.id = 'mbtn';
-  document.body.appendChild(open);
-})();
-
-</script>
-
-<script>
-(() => {
-  const css = document.createElement('style');
-  css.textContent = `
-  #bar{position:fixed;top:8px;left:8px;right:8px;z-index:9999;display:flex;gap:8px;align-items:flex-start;pointer-events:none}
-  #bar button{position:static !important;pointer-events:auto;font-size:clamp(13px,4vmin,34px) !important;padding:clamp(5px,1.6vmin,16px) clamp(8px,2.4vmin,24px) !important;border-radius:12px;border:0}
-  #bar #mbtn{margin-left:auto}
-  div[style*="border-radius:50%"]{width:clamp(90px,28vmin,200px) !important;height:clamp(90px,28vmin,200px) !important;left:4vmin !important;bottom:4vmin !important}
-  button[style*="border-radius:50%"]{width:clamp(64px,20vmin,140px) !important;height:clamp(64px,20vmin,140px) !important;right:4vmin !important;bottom:5vmin !important;font-size:clamp(12px,3.6vmin,30px) !important}
-  #mmenu{padding:clamp(8px,2vmin,16px) !important}
-  #mmenu button{font-size:clamp(13px,3.2vmin,26px) !important;padding:clamp(7px,1.8vmin,16px) clamp(8px,2vmin,20px) !important;min-width:28% !important}
-  #minfo{font-size:clamp(12px,2.9vmin,24px) !important}`;
-  document.head.appendChild(css);
-  const bar = document.createElement('div'); bar.id = 'bar';
-  document.body.appendChild(bar);
-  document.querySelectorAll('button[onclick*="enterVR"], button[onclick*="toggleMic"]').forEach(b => bar.appendChild(b));
-  const m = document.getElementById('mbtn'); if (m) bar.appendChild(m);
-})();
-
-</script>
-
-<script>
-const OUTFITS = ['NONE', 'CROWN', 'TOP HAT', 'GLASSES', 'HEADSET', 'PARTY HAT', 'HALO'];
-function outfitMake(head, idx) {
-  head.querySelectorAll('.outfit').forEach(e => e.remove());
-  const add = (tag, a) => make(tag, Object.assign({ class: 'outfit' }, a), head);
-  if (idx === 1) {
-    add('a-cylinder', { radius: 0.2, height: 0.08, position: '0 0.24 0', color: '#ffd700' });
-    for (let i = 0; i < 5; i++) {
-      const a = i * 1.2566;
-      add('a-cone', { 'radius-bottom': 0.04, 'radius-top': 0, height: 0.12, color: '#ffd700',
-        position: `${Math.cos(a) * 0.18} 0.32 ${Math.sin(a) * 0.18}` });
-    }
-  } else if (idx === 2) {
-    add('a-cylinder', { radius: 0.25, height: 0.02, position: '0 0.22 0', color: '#111111' });
-    add('a-cylinder', { radius: 0.15, height: 0.25, position: '0 0.35 0', color: '#111111' });
-    add('a-cylinder', { radius: 0.155, height: 0.04, position: '0 0.27 0', color: '#c0392b' });
-  } else if (idx === 3) {
-    add('a-box', { width: 0.1, height: 0.07, depth: 0.02, position: '-0.08 0.02 -0.2', color: '#111111' });
-    add('a-box', { width: 0.1, height: 0.07, depth: 0.02, position: '0.08 0.02 -0.2', color: '#111111' });
-    add('a-box', { width: 0.06, height: 0.015, depth: 0.02, position: '0 0.03 -0.2', color: '#111111' });
-  } else if (idx === 4) {
-    add('a-torus', { radius: 0.23, 'radius-tubular': 0.015, arc: 180, color: '#222222' });
-    [-0.23, 0.23].forEach(x => add('a-cylinder', { radius: 0.07, height: 0.06, position: `${x} 0 0`, rotation: '0 0 90', color: '#222222' }));
-  } else if (idx === 5) {
-    add('a-cone', { 'radius-bottom': 0.12, 'radius-top': 0, height: 0.3, position: '0 0.36 0', color: '#ff4fa3' });
-    add('a-sphere', { radius: 0.03, position: '0 0.52 0', color: '#ffffff' });
-  } else if (idx === 6) {
-    add('a-torus', { radius: 0.15, 'radius-tubular': 0.015, position: '0 0.4 0', rotation: '90 0 0', material: 'shader: flat; color: #fff7a8' });
-  }
-}
-const showBase = show;
-show = function (m) {
-  showBase(m);
-  const o = others[m.id];
-  if (!o || !o.head) return;
-  if (m.h) o.chestPos = [m.h[0], m.h[1] - 0.55, m.h[2]];
-  if (o.outfit === undefined || o.outfit !== (m.o | 0)) { o.outfit = m.o | 0; outfitMake(o.head, o.outfit); }
-  if (m.ch) { o.armL.setAttribute('color', '#ffd84d'); paint(o.handL, '#ffd84d'); o.chOn = true; }
-  else if (o.chOn) { o.chOn = false; o.key = ''; }
-  if (m.hd && m.hp) {
-    if (!o.propEl) {
-      o.propEl = make('a-entity', {}, document.querySelector('a-scene'));
-      makeHand(o.propEl);
-      paint(o.propEl, '#ffd84d');
-    }
-    o.propEl.object3D.position.fromArray(m.hp);
-    o.handL.setAttribute('visible', false);
-  } else if (o.propEl) {
-    o.propEl.remove(); o.propEl = null;
-    o.handL.setAttribute('visible', true);
-  }
-};
-const dropBase = drop;
-drop = function (id) {
-  if (others[id] && others[id].sim) others[id].sim.remove();
-  dropBase(id);
-};
-
-const MODS = {
-  'ZERO-G': () => { cfg.gravity = 0.3; },
-  'MEGA JUMP': () => { cfg.jump = 2.2; },
-  'TURBO': () => { cfg.speed = 12; },
-  'RESET': () => { cfg.gravity = 2.5; cfg.jump = 1.2; cfg.speed = 6; }
-};
-TABS.push('OUTFIT', 'MODS');
-ACTIONS.OUTFIT = OUTFITS.map((n, i) => [n, () => { acct.outfit = i; store.save(acct); }])
-  .concat([['SKIN', () => { acct.color = (acct.color + 1) % colors.length; store.save(acct); }]]);
-ACTIONS.MODS = Object.keys(MODS).map(n => [n, MODS[n]]);
-ACTIONS.SETTINGS.push(['DETAIL', () => {
-  detail = !detail;
-  document.querySelectorAll('.deco').forEach(e => e.setAttribute('visible', detail));
-  state = detail ? 'Detail HIGH' : 'Detail LOW (faster)';
-}]);
-
-</script>
-
-<script>
-const gripState = [false, false], trigState = [false, false];
-AFRAME.registerComponent('fingers', {
-  init() {
-    this.hands = [...this.el.querySelectorAll('.hand')];
-    this.hands.forEach((h, i) => {
-      h.addEventListener('gripdown', () => gripState[i] = true);
-      h.addEventListener('gripup', () => gripState[i] = false);
-      h.addEventListener('triggerdown', () => trigState[i] = true);
-      h.addEventListener('triggerup', () => trigState[i] = false);
-    });
-    this.last = this.hands.map(() => new THREE.Vector3());
-  },
-  tick(t, ms) {
-    const dt = Math.min(ms / 1000, 0.05) || 0.016;
-    const gor = this.el.components.gorilla;
-    this.hands.forEach((h, i) => {
-      const rig = h.rig;
-      if (!rig || !rig.fingers) return;
-      const p = h.object3D.position;
-      const speed = p.distanceTo(this.last[i]) / dt;
-      this.last[i].copy(p);
-      const touching = gor && gor.hands[i] && gor.hands[i].anchor;
-      const fist = gripState[i];
-      rig.fingers.concat([rig.thumb]).forEach((f, k) => {
-        let target = touching ? 0 : fist ? 1.4 : 0.12;
-        if (k === 0 && !fist && trigState[i]) target = 1.1;
-        if (k === 4) target = touching ? 0.1 : fist ? 0.9 : 0.1;
-        target -= Math.min(speed * 0.05, 0.35);
-        f.vel += ((target - f.curl) * 140 - f.vel * 16) * dt;
-        f.curl += f.vel * dt;
-        f.base.object3D.rotation.x = -f.curl;
-        if (f.tip) f.tip.object3D.rotation.x = -f.curl * 0.8;
-      });
-    });
-  }
-});
-
-</script>
-
-<script>
-function TentSim(n, segs, seg, parent) {
-  this.n = n; this.segs = segs; this.seg = seg; this.col = '';
-  this.t = [];
-  for (let i = 0; i < n; i++) {
-    const pts = [], prev = [], cyl = [];
-    for (let k = 0; k <= segs; k++) { pts.push([0, 0, 0]); prev.push([0, 0, 0]); }
-    for (let k = 0; k < segs; k++)
-      cyl.push(make('a-cylinder', { class: 'skin', radius: 0.018, height: 1, color: colors[0], opacity: 0.8, transparent: true }, parent));
-    this.t.push({ pts, prev, cyl, ang: i * Math.PI * 2 / n, init: false });
-  }
-}
-TentSim.prototype.color = function (c) {
-  if (c === this.col) return;
-  this.col = c;
-  this.t.forEach(T => T.cyl.forEach(e => e.setAttribute('color', c)));
-};
-TentSim.prototype.remove = function () { this.t.forEach(T => T.cyl.forEach(e => e.remove())); };
-TentSim.prototype.update = function (root, dt) {
-  dt = Math.min(dt, 0.033) || 0.016;
-  const fl = cfg.floor + 0.012, S = this.segs;
-  this.t.forEach(T => {
-    const rx = root[0] + Math.cos(T.ang) * 0.1, ry = root[1], rz = root[2] + Math.sin(T.ang) * 0.1;
-    if (!T.init) {
-      for (let k = 0; k <= S; k++) { T.pts[k] = [rx, ry - k * this.seg, rz]; T.prev[k] = T.pts[k].slice(); }
-      T.init = true;
-    }
-    T.pts[0] = [rx, ry, rz];
-    for (let k = 1; k <= S; k++) {
-      const p = T.pts[k], q = T.prev[k];
-      const vx = (p[0] - q[0]) * 0.95, vy = (p[1] - q[1]) * 0.95, vz = (p[2] - q[2]) * 0.95;
-      q[0] = p[0]; q[1] = p[1]; q[2] = p[2];
-      p[0] += vx; p[1] += vy - 9 * dt * dt; p[2] += vz;
-    }
-    for (let it = 0; it < 4; it++) {
-      for (let k = 1; k <= S; k++) {
-        const a = T.pts[k - 1], b = T.pts[k];
-        const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
-        const d = Math.hypot(dx, dy, dz) || 0.0001, f = (d - this.seg) / d;
-        if (k === 1) { b[0] -= dx * f; b[1] -= dy * f; b[2] -= dz * f; }
-        else {
-          a[0] += dx * f * 0.5; a[1] += dy * f * 0.5; a[2] += dz * f * 0.5;
-          b[0] -= dx * f * 0.5; b[1] -= dy * f * 0.5; b[2] -= dz * f * 0.5;
-        }
-      }
-      for (let k = 1; k <= S; k++) if (T.pts[k][1] < fl) T.pts[k][1] = fl;
-    }
-    for (let k = 1; k <= S; k++) {
-      const p = T.pts[k], q = T.prev[k];
-      if (p[1] <= fl + 0.001) { q[0] += (p[0] - q[0]) * 0.35; q[2] += (p[2] - q[2]) * 0.35; }
-    }
-    for (let k = 0; k < S; k++) {
-      limb(T.cyl[k], T.pts[k], T.pts[k + 1]);
-      T.cyl[k].object3D.scale.x = T.cyl[k].object3D.scale.z = 1 - (k / S) * 0.6;
-    }
-  });
-};
-AFRAME.registerComponent('tentsim', {
-  init() { this.local = null; },
-  tick(t, ms) {
-    const g = document.querySelector('[gorilla]');
-    if (!g || !panel) return;
-    const dt = ms / 1000, scene = document.querySelector('a-scene');
-    if (!this.local) this.local = new TentSim(6, 7, 0.12, scene);
-    const rig = g.object3D.position, cam = g.querySelector('a-camera').object3D;
-    this.local.update([rig.x + cam.position.x, rig.y + cam.position.y - 0.5, rig.z + cam.position.z], dt);
-    this.local.color(me.it ? '#ff2a2a' : colors[acct.color]);
-    for (const id in others) {
-      const o = others[id];
-      if (!o.chestPos) continue;
-      if (!o.sim) { o.sim = new TentSim(5, 6, 0.1, scene); o.tents.forEach(e => e.setAttribute('visible', false)); }
-      o.sim.update(o.chestPos, dt);
-      o.sim.color(o.key === 'it' ? '#ff2a2a' : colors[typeof o.key === 'number' ? o.key : 0]);
-    }
-  }
-});
-
-</script>
-
-<script>
-AFRAME.registerComponent('cheese2', {
-  init() {
-    this.hands = [...this.el.querySelectorAll('.hand')];
-    this.cam = this.el.querySelector('a-camera').object3D;
-    const mk = (tag, a) => make(tag, Object.assign({ visible: false }, a), this.el);
-    this.strands = [0, 1, 2, 3].map(() => Array.from({ length: 9 }, () => mk('a-sphere', { radius: 0.012, color: '#ffd84d' })));
-    this.core = mk('a-cylinder', { radius: 0.03, height: 1, color: '#ffd84d' });
-    this.rind = mk('a-cylinder', { radius: 0.065, height: 1, color: '#ffe680', opacity: 0.4, transparent: true });
-    this.blobs = Array.from({ length: 10 }, (_, i) => mk('a-sphere', { radius: 0.035, color: i % 2 ? '#ffd84d' : '#ffc21a' }));
-    this.holes = Array.from({ length: 6 }, () => mk('a-sphere', { radius: 0.012, color: '#c98a00' }));
-    this.drips = Array.from({ length: 3 }, () => mk('a-sphere', { radius: 0.015, color: '#ffd84d' }));
-    this.st = 'normal'; this.cc = 0; this.lastA = null; this.pw = 0;
-    window.fixHand = () => this.reattach();
-  },
-  armVis(on) {
-    [this.core, this.rind, ...this.blobs, ...this.holes, ...this.drips].forEach(e => e.setAttribute('visible', on));
-  },
-  strandVis(on) { this.strands.flat().forEach(e => e.setAttribute('visible', on)); },
-  leftArm(show) {
-    const arms = this.el.components.myarms;
-    if (!arms) return;
-    arms.arms[0].skin.setAttribute('visible', show);
-    arms.arms[0].bone.setAttribute('visible', show && xray);
-  },
-  detach(Aw, vel) {
-    const scene = document.querySelector('a-scene');
-    this.holder = make('a-entity', {}, scene);
-    makeHand(this.holder);
-    paint(this.holder, '#ffd84d');
-    this.puddle = make('a-cylinder', { radius: 0.02, height: 0.01, color: '#ffd84d' }, scene);
-    this.link = Array.from({ length: 6 }, () => make('a-sphere', { radius: 0.012, color: '#ffd84d' }, scene));
-    this.pos = new THREE.Vector3().fromArray(Aw);
-    this.vel = new THREE.Vector3().fromArray(vel);
-    this.carried = false; this.pw = 0; this.regrip = false;
-    const rg = this.hands[0].rig;
-    if (rg) rg.setAttribute('visible', false);
-    this.strandVis(false);
-    this.st = 'off';
-    me.hd = true;
-    state = 'Your hand came off! Grab it with your right grip';
-  },
-  reattach() {
-    if (this.st !== 'off') return;
-    this.holder.remove(); this.puddle.remove(); this.link.forEach(e => e.remove());
-    const rg = this.hands[0].rig;
-    if (rg) rg.setAttribute('visible', true);
-    this.armVis(false);
-    this.leftArm(true);
-    paint(this.el, colors[acct.color]);
-    this.st = 'normal';
-    me.hd = false; me.ch = false; me.hp = null;
-    if (typeof beep === 'function') beep();
-    state = 'Hand back on!';
-  },
-  tick(t, ms) {
-    const dt = Math.min(ms / 1000, 0.05) || 0.016;
-    const rigp = this.el.object3D.position;
-    const hl = this.hands[0].object3D.position, hr = this.hands[1].object3D.position;
-    const L = hl.distanceTo(hr);
-    const both = gripState[0] && gripState[1];
-    const Aw = [rigp.x + hl.x, rigp.y + hl.y, rigp.z + hl.z];
-
-    if (this.st === 'normal' && both && L < 0.35) {
-      this.st = 'pull';
-      this.armVis(true); this.strandVis(true); this.leftArm(false);
-    }
-    if (this.st === 'pull' && !both) {
-      this.st = 'normal';
-      this.armVis(false); this.strandVis(false); this.leftArm(true);
-      paint(this.el, colors[acct.color]);
-    }
-    me.ch = this.st !== 'normal';
-    if (this.st === 'normal') { this.lastA = Aw; return; }
-
-    const p = this.cam.position, yaw = this.cam.rotation.y;
-    const c = Math.cos(yaw) * 0.2, s = Math.sin(yaw) * 0.2;
-    const sh = [p.x - c, p.y - 0.25, p.z + s], A = hl.toArray(), B = hr.toArray();
-    const armLen = Math.hypot(A[0] - sh[0], A[1] - sh[1], A[2] - sh[2]);
-    limb(this.core, sh, A);
-    limb(this.rind, sh, A);
-    const thin = Math.max(0.3, 1.3 - armLen * 0.7);
-    this.core.object3D.scale.x = this.core.object3D.scale.z = thin;
-    this.rind.object3D.scale.x = this.rind.object3D.scale.z = thin;
-    this.blobs.forEach((b, i) => {
-      const u = (i + 0.5) / this.blobs.length;
-      b.object3D.position.set(
-        sh[0] + (A[0] - sh[0]) * u + Math.sin(t / 250 + i * 2) * 0.045,
-        sh[1] + (A[1] - sh[1]) * u + Math.cos(t / 300 + i * 3) * 0.045,
-        sh[2] + (A[2] - sh[2]) * u);
-      b.object3D.scale.setScalar((0.7 + 0.5 * Math.abs(Math.sin(t / 400 + i))) * thin);
-    });
-    this.holes.forEach((h, i) => {
-      const u = (i + 0.7) / (this.holes.length + 0.4);
-      h.object3D.position.set(sh[0] + (A[0] - sh[0]) * u + 0.05, sh[1] + (A[1] - sh[1]) * u + 0.02, sh[2] + (A[2] - sh[2]) * u);
-    });
-    const mid = [(sh[0] + A[0]) / 2, (sh[1] + A[1]) / 2, (sh[2] + A[2]) / 2];
-    this.drips.forEach((d, n) => {
-      const ph = (t / 900 + n / 3) % 1;
-      d.object3D.position.set(mid[0] + (n - 1) * 0.02, mid[1] - 0.05 - ph * 0.5, mid[2]);
-      d.object3D.scale.setScalar(Math.max(0.1, 1 - ph));
-    });
-
-    if (this.st === 'pull') {
-      if (t > this.cc) {
-        this.cc = t + 120;
-        const rg = this.hands[0].rig;
-        if (rg) rg.querySelectorAll('.skin').forEach(e => e.setAttribute('color', '#ffd84d'));
-      }
-      if (L > 1.15) {
-        const v = this.lastA ? [(Aw[0] - this.lastA[0]) / dt, (Aw[1] - this.lastA[1]) / dt, (Aw[2] - this.lastA[2]) / dt] : [0, 0, 0];
-        const vl = Math.hypot(v[0], v[1], v[2]) || 1, k = Math.min(1, 3 / vl);
-        this.detach(Aw, [v[0] * k, v[1] * k, v[2] * k]);
-      } else {
-        const thick = Math.max(0.004, 0.022 - L * 0.014) / 0.012;
-        this.strands.forEach((row, si) => {
-          const off = (si - 1.5) * 0.012;
-          row.forEach((bd, k) => {
-            const u = k / (row.length - 1);
-            const sag = 0.12 * Math.sin(Math.PI * u) / (0.5 + L);
-            bd.object3D.position.set(
-              A[0] + (B[0] - A[0]) * u + off,
-              A[1] + (B[1] - A[1]) * u - sag - Math.abs(off) * 0.5,
-              A[2] + (B[2] - A[2]) * u + Math.sin(t / 220 + k + si) * 0.004);
-            bd.object3D.scale.setScalar(thick * (0.7 + 0.6 * Math.abs(2 * u - 1)));
-          });
-        });
-      }
-    }
-    if (this.st === 'off') {
-      const floor = cfg.floor + 0.05;
-      const rw = [rigp.x + hr.x, rigp.y + hr.y, rigp.z + hr.z];
-      const rd = Math.hypot(this.pos.x - rw[0], this.pos.y - rw[1], this.pos.z - rw[2]);
-      if (!this.carried && gripState[1] && rd < 0.22) this.carried = true;
-      if (this.carried && !gripState[1]) this.carried = false;
-      if (this.carried) {
-        this.vel.set((rw[0] - this.pos.x) / dt, (rw[1] - this.pos.y) / dt, (rw[2] - this.pos.z) / dt).clampLength(0, 6);
-        this.pos.set(rw[0], rw[1], rw[2]);
-      } else {
-        this.vel.y -= 9 * dt;
-        this.pos.addScaledVector(this.vel, dt);
-        if (this.pos.y < floor) {
-          this.pos.y = floor;
-          this.vel.y = Math.abs(this.vel.y) > 0.6 ? -this.vel.y * 0.3 : 0;
-          this.vel.x *= 0.85; this.vel.z *= 0.85;
-        }
-      }
-      this.holder.object3D.position.copy(this.pos);
-      me.hp = this.pos.toArray();
-      const resting = !this.carried && this.pos.y <= floor + 0.01;
-      this.pw = resting ? Math.min(1, this.pw + dt * 0.5) : this.pw;
-      this.puddle.object3D.position.set(this.pos.x, cfg.floor + 0.006, this.pos.z);
-      this.puddle.object3D.scale.set(1 + 5 * this.pw, 1, 1 + 5 * this.pw);
-      const dd = Math.hypot(this.pos.x - Aw[0], this.pos.y - Aw[1], this.pos.z - Aw[2]);
-      this.link.forEach((b, k) => {
-        const u = k / 5;
-        b.object3D.visible = dd < 3;
-        b.object3D.position.set(
-          Aw[0] + (this.pos.x - Aw[0]) * u,
-          Aw[1] + (this.pos.y - Aw[1]) * u - 0.1 * Math.sin(Math.PI * u) / (0.5 + dd),
-          Aw[2] + (this.pos.z - Aw[2]) * u);
-        b.object3D.scale.setScalar(Math.max(0.3, 1.2 - dd * 0.4));
-      });
-      if (!gripState[0]) this.regrip = true;
-      if (dd < 0.25 && gripState[0] && this.regrip) this.reattach();
-    }
-    this.lastA = Aw;
-  }
-});
-ACTIONS.ME.push(['FIX HAND', () => { if (window.fixHand) window.fixHand(); }]);
-const dropBase2 = drop;
-drop = function (id) {
-  if (others[id] && others[id].propEl) others[id].propEl.remove();
-  dropBase2(id);
-};
-setTimeout(() => {
-  const g = document.querySelector('[gorilla]');
-  g.setAttribute('fingers', '');
-  g.setAttribute('cheese2', '');
-  document.querySelector('a-scene').setAttribute('tentsim', '');
-}, 1800);
-
-</script>
-
-<script>
-let detail = true;
-const grass = [];
-function deco(tag, a) { a.class = (a.class ? a.class + ' ' : '') + 'deco'; return make(tag, a); }
-
-function newJungle() {
-  for (let i = solids.length - 1; i >= 0; i--) {
-    const s = solids[i];
-    if (s !== ground && s.min[0] < 100) { s.el.remove(); solids.splice(i, 1); }
-  }
-  const r = jr(777);
-  const EX = [[0,0,8],[-6,-16,9],[16,-14,9],[-34,30,9],[40,40,9],[8,-8,5],[-34,-8,13],[-14,8,7],
-              [-30,-31,13],[30,-34,10],[46,-4,9],[0,38,15],[-6,10,4],[-12,24,4],[10,26,4],[28,12,4]];
-  const free = (x, z) => Math.abs(x - 34) > 4.5 && EX.every(([a, b, c]) => Math.hypot(x - a, z - b) > c);
-
-  [[0,-50,100,1],[0,50,100,1],[-50,0,1,100],[50,0,1,100]].forEach(([x, z, w, d]) => block(x, 8, z, w, 16, d, '#3d5a3d'));
-
-  const giant = (x, z) => {
-    block(x, 8, z, 2.4, 16, 2.4, '#6e4a2a');
-    block(x, 16.5, z, 10, 1, 10, '#2e7d32');
-    block(x, 18, z, 7, 1, 7, '#43a047');
-    block(x, 19.5, z, 4, 1, 4, '#66bb6a');
-    for (let i = 0; i < 9; i++) {
-      const a = i * 0.9;
-      block(x + Math.cos(a) * 4.2, 1.5 + i * 1.8, z + Math.sin(a) * 4.2, 2.5, 0.4, 2.5, '#a1887f');
-    }
-  };
-  giant(16, -14); giant(-34, 30); giant(40, 40);
-
-  for (let i = 0; i < 6; i++) block(-6, 0.5 + i * 0.25, -6 - i * 1.3, 2, 0.5 + i * 0.5, 1.2, '#a1887f');
-  block(-6, 3.4, -16, 6, 0.4, 5, '#c69c6d');
-  [[-8.8,-18.3],[-3.2,-18.3],[-8.8,-13.7],[-3.2,-13.7]].forEach(([x, z]) => block(x, 4.4, z, 0.3, 1.6, 0.3, '#6e4a2a'));
-  block(-6, 5.4, -16, 7, 0.3, 6, '#7b3f2a');
-
-  block(8, 2.5, -8, 5, 5, 0.6, '#ff8a65');
-  block(8, 5.3, -8, 5, 0.6, 3, '#ffab91');
-
-  [[18,1.6],[13,3.6],[8,5.6],[4,7.6]].forEach(([w, y], i) => block(-34, y, -8, w, 2, w, i % 2 ? '#8d8d8d' : '#757575'));
-
-  deco('a-cylinder', { position: '-14 0.63 8', radius: 5, height: 0.03, color: '#3aa0ff', opacity: 0.8, transparent: true });
-  for (let i = 0; i < 5; i++) block(-18 + i * 2, 0.75, 8 + Math.sin(i * 1.3) * 1.5, 1.2, 0.3, 1.2, '#8d8d8d');
-
-  deco('a-box', { position: '34 0.62 0', width: 5, height: 0.04, depth: 100, color: '#3aa0ff', opacity: 0.8, transparent: true });
-  [-12, 22].forEach(z => {
-    block(34, 0.8, z, 8, 0.4, 2.2, '#8d6e63');
-    [-1, 1].forEach(sd => deco('a-box', { position: `34 1.4 ${z + sd}`, width: 8, height: 0.08, depth: 0.08, color: '#6d4c41' }));
-  });
-
-  block(46, 6, -4, 8, 12, 8, '#757575');
-  deco('a-box', { position: '41.95 6 -4', width: 0.2, height: 12, depth: 3, color: '#5ec8ff', opacity: 0.6, transparent: true });
-  deco('a-cylinder', { position: '39 0.63 -4', radius: 3, height: 0.03, color: '#3aa0ff', opacity: 0.8, transparent: true });
-  for (let i = 0; i < 8; i++) {
-    const z = -4 + (r() - 0.5) * 2.4;
-    deco('a-sphere', { position: `41.7 ${1 + i * 1.4} ${z}`, radius: 0.12, color: '#ffffff', opacity: 0.7, transparent: true,
-      animation: `property: position; to: 41.4 0.7 ${z}; dur: ${1500 + i * 180}; loop: true; easing: linear` });
-  }
-
-  [[-30,-34],[-22,-36],[-38,-28],[-24,-26]].forEach(([x, z], i) => {
-    block(x, 1.6, z, 3.4, 2, 3.4, '#a9744f');
-    block(x, 2.8, z, 4, 0.3, 4, '#7b3f2a');
-    deco('a-cone', { position: `${x} 3.65 ${z}`, 'radius-bottom': 2.8, 'radius-top': 0, height: 1.4, 'segments-radial': 4, rotation: '0 45 0', color: '#8d3b2a' });
-    deco('a-box', { position: `${x} 1.2 ${z + 1.71}`, width: 0.8, height: 1.2, depth: 0.04, color: '#3e2723' });
-  });
-
-  [-12, 12].forEach(x => {
-    block(x, 5, 38, 1.2, 10, 1.2, '#6e4a2a');
-    block(x, 10, 38, 4, 0.4, 4, '#a1887f');
-  });
-  for (let i = 0; i < 18; i++) block(-8.5 + i * 1.0, 10, 38, 0.9, 0.15, 1.8, '#8d6e63');
-  [-0.9, 0.9].forEach(zz => deco('a-box', { position: `0 11 ${38 + zz}`, width: 24, height: 0.05, depth: 0.05, color: '#d7ccc8' }));
-
-  [[-4,0],[4,0],[-4,6],[4,6],[0,-4],[0,10]].forEach(([dx, dz], i) => block(30 + dx, 3.1, -34 + dz, 1.2, 5 + (i % 2) * 2, 1.2, '#9e9e9e'));
-  block(30, 6.0, -34, 9, 0.8, 1.2, '#8d8d8d');
-  block(30, 6.0, -28, 9, 0.8, 1.2, '#8d8d8d');
-  block(30, 1.1, -31, 3, 1, 3, '#757575');
-
-  for (let n = 0, p = 0; n < 150 && p < 12; n++) {
-    const x = (r() - 0.5) * 90, z = (r() - 0.5) * 90;
-    if (!free(x, z)) continue;
-    const w = 2 + r() * 2.5, h = 1.2 + r() * 2;
-    block(x, 0.6 + h / 2, z, w, h, w * 0.8, '#8d8d8d');
-    p++;
-  }
-
-  for (let n = 0, p = 0; n < 300 && p < 30; n++) {
-    const x = (r() - 0.5) * 92, z = (r() - 0.5) * 92;
-    if (!free(x, z)) continue;
-    const h = 8 + Math.floor(r() * 7);
-    block(x, h / 2, z, 1, h, 1, '#6e4a2a');
-    block(x, h + 0.3, z, 4.5, 0.7, 4.5, p % 2 ? '#2e7d32' : '#43a047');
-    p++;
-  }
-
-  [[-12,24],[10,26],[28,12]].forEach(([x, z]) => {
-    block(x, 2.6, z, 1.2, 4, 1.2, '#f5f0e1');
-    block(x, 4.8, z, 5, 0.6, 5, '#e53935');
-  });
-
-  for (let n = 0; n < 400 && grass.length < 40; n++) {
-    const x = (r() - 0.5) * 90, z = (r() - 0.5) * 90;
-    if (!free(x, z)) continue;
-    grass.push(deco('a-cone', { position: `${x} 0.85 ${z}`, 'radius-bottom': 0.06, 'radius-top': 0, height: 0.5, color: '#4caf50' }));
-  }
-  for (let n = 0, p = 0; n < 300 && p < 16; n++) {
-    const x = (r() - 0.5) * 90, z = (r() - 0.5) * 90;
-    if (!free(x, z)) continue;
-    deco('a-sphere', { position: `${x} 0.68 ${z}`, radius: 0.06, color: ['#ff6b6b', '#ffd93d', '#ff9ff3', '#ffffff'][p % 4] });
-    p++;
-  }
-  for (let n = 0, p = 0; n < 300 && p < 16; n++) {
-    const x = (r() - 0.5) * 90, z = (r() - 0.5) * 90;
-    if (!free(x, z) || Math.hypot(x, z) < 6) continue;
-    deco('a-cylinder', { position: `${x} 0.85 ${z}`, radius: 0.08, height: 0.5, color: '#f5f0e1' });
-    deco('a-sphere', { position: `${x} 1.1 ${z}`, radius: 0.28, scale: '1 0.5 1', color: p % 2 ? '#e53935' : '#ab47bc' });
-    p++;
-  }
-
-  for (let i = 0; i < 10; i++) {
-    const t = i / 9, x = 2 - t * 30, z = -5 - t * 26;
-    deco('a-box', { position: `${x} 0.62 ${z}`, width: 0.9, height: 0.04, depth: 0.9, color: '#9e9e9e', rotation: `0 ${Math.floor(r() * 90)} 0` });
-    if (i % 2 === 0) {
-      deco('a-cylinder', { position: `${x + 1.5} 1.4 ${z}`, radius: 0.04, height: 1.6, color: '#4e342e' });
-      deco('a-sphere', { position: `${x + 1.5} 2.3 ${z}`, radius: 0.12, material: 'shader: flat; color: #ffcc66' });
-    }
-  }
-
-  [0, 60, 120].forEach(a => deco('a-cylinder', { position: '-6 0.7 10', radius: 0.06, height: 0.7, rotation: `90 ${a} 0`, color: '#5d4037' }));
-  [['#ff7a00', 0.5, 0.18], ['#ffd000', 0.35, 0.11]].forEach(([c, h, rd], i) =>
-    deco('a-cone', { position: `-6 ${0.7 + h / 2} 10`, 'radius-bottom': rd, 'radius-top': 0, height: h,
-      material: `shader: flat; color: ${c}`,
-      animation: `property: scale; from: 1 0.8 1; to: 1.2 1.3 1.2; dir: alternate; dur: ${300 + i * 120}; loop: true` }));
-
-  for (let i = 0; i < 8; i++) {
-    const x = (r() - 0.5) * 70, z = (r() - 0.5) * 70, y = 1.2 + r() * 1.5;
-    deco('a-box', { position: `${x} ${y} ${z}`, width: 0.08, height: 0.01, depth: 0.05, color: ['#ff9f43', '#54a0ff', '#ff6b81'][i % 3],
-      animation__a: `property: position; to: ${x + 3} ${y + 0.5} ${z - 2}; dir: alternate; dur: ${4000 + Math.floor(r() * 3000)}; loop: true; easing: easeInOutSine`,
-      animation__b: 'property: scale; to: 0.2 1 1; dir: alternate; dur: 220; loop: true' });
-  }
-
-  for (let i = 0; i < 20; i++) {
-    const x = (r() - 0.5) * 88, z = (r() - 0.5) * 88, y = 1 + r() * 6;
-    make('a-sphere', { class: 'fly deco', position: `${x} ${y} ${z}`, radius: 0.05, material: 'shader: flat; color: #ffff99',
-      animation: `property: position; to: ${x + 1} ${y + 0.8} ${z - 1}; dir: alternate; dur: ${1800 + Math.floor(r() * 2500)}; loop: true; easing: easeInOutSine` });
-  }
-
-  make('a-sphere', { position: '60 45 -90', radius: 7, material: 'shader: flat; color: #fff1a8' });
-  for (let i = 0; i < 8; i++) {
-    const x = (r() - 0.5) * 140, z = (r() - 0.5) * 140, y = 28 + r() * 8;
-    make('a-box', { position: `${x} ${y} ${z}`, width: 9 + r() * 6, height: 1.6, depth: 5 + r() * 4, color: '#ffffff', opacity: 0.85, transparent: true,
-      animation: `property: position; to: ${x + 25} ${y} ${z}; dir: alternate; dur: 60000; loop: true; easing: linear` });
-  }
-}
-setInterval(() => {
-  const now = performance.now();
-  grass.forEach((g, i) => { g.object3D.rotation.z = Math.sin(now / 700 + i) * 0.12; });
-}, 100);
-
+// flat preview for phones and computers
+function preview(t){requestAnimationFrame(preview);if(session)return;
+ const w=cv.clientWidth,h=cv.clientHeight;if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h;}
+ updateSigns();gl.bindFramebuffer(gl.FRAMEBUFFER,null);gl.viewport(0,0,w,h);begin();
+ const f=1/Math.tan(.6),a=w/h,P=new Float32Array([f/Math.max(a,.8),0,0,0, 0,f*a/Math.max(a,.8),0,0, 0,0,-1.002,-1, 0,0,-.2,0]);
+ const yaw=Math.sin(t/6000)*.35,pitch=-.3,eye=[Math.sin(yaw)*14,7,Math.cos(yaw)*14];
+ const cy=Math.cos(yaw),sy=Math.sin(yaw),cp=Math.cos(pitch),sp=Math.sin(pitch);
+ const R=new Float32Array([cy,sy*sp,sy*cp,0, 0,cp,-sp,0, -sy,cy*sp,cy*cp,0, 0,0,0,1]);
+ const T=new Float32Array([1,0,0,0, 0,1,0,0, 0,0,1,0, -eye[0],-eye[1],-eye[2],1]);
+ drawScene(P,mm(R,T),eye);}
+requestAnimationFrame(preview);
+const go=document.getElementById("go"),msg=document.getElementById("msg");
+function noVR(why){go.textContent="Open on your Quest to play";msg.textContent=why;}
+if(!navigator.xr)noVR("This browser has no VR. You are seeing a preview.");
+else navigator.xr.isSessionSupported("immersive-vr").then(ok=>{if(!ok)return noVR("This browser has no VR. You are seeing a preview.");
+ go.disabled=false;go.textContent="Enter VR";}).catch(()=>noVR("VR is blocked on this page."));
+go.onclick=async()=>{try{
+  audio=audio||new AudioContext();await audio.resume();
+  session=await navigator.xr.requestSession("immersive-vr",{requiredFeatures:["local-floor"]});
+  await gl.makeXRCompatible();session.updateRenderState({baseLayer:new XRWebGLLayer(session,gl)});
+  ref=await session.requestReferenceSpace("local-floor");S.spawned=false;S.vel=[0,0,0];
+  session.onend=()=>{session=null;};session.requestAnimationFrame(xrFrame);
+ }catch(e){if(session)session.end();session=null;msg.textContent="VR did not start: "+e.message;}};
 </script>
 </body>
 </html>
